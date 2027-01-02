@@ -1,4 +1,5 @@
 import "codec"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -41,5 +42,5 @@ test "fleet excludes managed rigs and blank warnings add no lines" {
   let rigs = [managed, so_rig("private", Some(false), None)]
   let fleet = so_fleet([], rigs, [], so_glance([], rigs))
   if fleet.rigs != 1 || fleet.rigs_open != 0 { panic("organization counted as personal") }
-  if so_warning_names([so_obj([]), so_obj([])]) != "" { panic("blank warnings") }
+  if so_warning_names([core_bus::BusJson::Obj([]), core_bus::BusJson::Obj([])]) != "" { panic("blank warnings") }
 }

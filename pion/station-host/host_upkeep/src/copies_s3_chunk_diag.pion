@@ -95,6 +95,13 @@ struct S3StepStats {
   mut gen_short : String
   mut rem_scope : String
   mut plan_ms : Int64
+  mut plan_open_ms : Int64
+  mut plan_heads_ms : Int64
+  mut plan_leaf_ms : Int64
+  mut plan_list_ms : Int64
+  mut plan_pack_ms : Int64
+  mut plan_pack_hits : Int
+  mut plan_pack_misses : Int
   mut upload_ms : Int64
   mut commit_ms : Int64
   mut commit_count : Int
@@ -123,7 +130,10 @@ fn S3StepStats::new() -> S3StepStats {
     sync_seq: S3_SYNC_SEQ.fetch_add(1) + 1,
     uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false,
     uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false,
-    gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L,
+    gen_short: "", rem_scope: "all", plan_ms: 0L,
+    plan_open_ms: 0L, plan_heads_ms: 0L, plan_leaf_ms: 0L, plan_list_ms: 0L, plan_pack_ms: 0L,
+    plan_pack_hits: 0, plan_pack_misses: 0,
+    upload_ms: 0L, commit_ms: 0L,
     commit_count: 0, commit_retries: 0, pw_adopt_ms: 0L, pw_head_ms: 0L, pw_leaves_ms: 0L,
     pw_dirty_pages: 0, pw_leaf_gets: 0, pw_leaf_puts: 0, lock_commit_ms: 0L, vp_clear_reason: "",
     skip_missing: 0, skip_oversized: 0, skip_read_err: 0, first_commit_since_boot_ms: -1L, last_step_log_ms: -1L,
@@ -497,42 +507,7 @@ fn s3_log_stepped(
     if now_mono_ms >= 0L { if let Some(ss) = stats { ss.last_step_log_ms = now_mono_ms } }
     let ms = s3_clamp_ms(elapsed_ms)
     let tail = match stats {
-      Some(ss) => " sync=" + ss.sync_seq.to_string() +
-      (if final_exit { " final=1" } else { "" }) +
-      " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
-      " uploaded_logs=" + ss.uploaded_logs.to_string() +
-      " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
-      (if ss.remaining_known {
-        " remaining_chunks=" + ss.remaining_chunks.to_string() +
-        " remaining_bytes=" + ss.remaining_bytes.to_string()
-      } else { "" }) +
-      (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" }) +
-      (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" }) +
-      (if ss.gen_short != "" { " gen=" + ss.gen_short } else { "" }) +
-      " rem_scope=" + (if !ss.remaining_known { "uncomputed" } else if ss.rem_scope != "" { ss.rem_scope } else { "all" }) +
-      " plan_ms=" + s3_clamp_ms(ss.plan_ms).to_string() +
-      " upload_ms=" + s3_clamp_ms(ss.upload_ms).to_string() +
-      " commit_ms=" + s3_clamp_ms(ss.commit_ms).to_string() +
-      (if ss.first_commit_since_boot_ms >= 0L { " first_commit_ms=" + s3_clamp_ms(ss.first_commit_since_boot_ms).to_string() } else { "" }) +
-      (if ss.commit_count > 0 { " commits=" + ss.commit_count.to_string() } else { "" }) +
-      (if ss.commit_retries > 0 { " retries=" + ss.commit_retries.to_string() } else { "" }) +
-      (if ss.commit_count > 0 || ss.pw_dirty_pages > 0 || ss.pw_leaves_ms > 0L || ss.lock_commit_ms > 0L {
-        " pw_adopt_ms=" + s3_clamp_ms(ss.pw_adopt_ms).to_string() +
-        " pw_head_ms=" + s3_clamp_ms(ss.pw_head_ms).to_string() +
-        " pw_leaves_ms=" + s3_clamp_ms(ss.pw_leaves_ms).to_string() +
-        " pw_dirty_pages=" + ss.pw_dirty_pages.to_string() +
-        " pw_leaf_gets=" + ss.pw_leaf_gets.to_string() +
-        " pw_leaf_puts=" + ss.pw_leaf_puts.to_string() +
-        " lock_commit_ms=" + s3_clamp_ms(ss.lock_commit_ms).to_string()
-      } else { "" }) +
-      (if ss.vp_clear_reason != "" { " vp_clear=" + ss.vp_clear_reason } else { "" }) +
-      (if ss.step_reuse != "" {
-        " step_reuse=" + ss.step_reuse +
-        (if ss.step_reuse == "hit" || ss.step_reuse == "hit:partial" {
-          " step_reused=" + ss.step_reused.to_string() +
-          " step_reread=" + ss.step_reread.to_string()
-        } else { "" })
-      } else { "" })
+      Some(ss) => s3_step_tail(ss, final_exit)
       None => ""
     }
     log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string() + tail)
@@ -580,7 +555,7 @@ fn s3_finish_ok(
     " missing=" + stats.skip_missing.to_string() + " oversized=" + stats.skip_oversized.to_string() + " read_err=" + stats.skip_read_err.to_string() +
     " commits=" + stats.commit_count.to_string() + " plan_ms=" + s3_clamp_ms(stats.plan_ms).to_string() +
     " upload_ms=" + s3_clamp_ms(stats.upload_ms).to_string() + " commit_ms=" + s3_clamp_ms(stats.commit_ms).to_string() +
-    " boot_ms=" + boot_ms.to_string() + fc_part + " first_ok_ms=" + s3_clamp_ms(first_ok).to_string()
+    " boot_ms=" + boot_ms.to_string() + fc_part + " first_ok_ms=" + s3_clamp_ms(first_ok).to_string() + s3_step_plan_detail(stats)
   )
 }
 

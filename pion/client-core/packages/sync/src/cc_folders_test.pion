@@ -907,3 +907,309 @@ test "organize query: paired release benchmark (ORGANIZE_BENCH=1)" {
   }
   db.close()
 }
+
+test "personal folders: resumed open skips converged stations and retries changed or dirty ones" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [])
+  core.membership.account_sub = "u-alice"
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(DL_ST), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  core.projects_info_of(OPS_WS).loaded.set(DL_ST, true)
+  let migrated = b::json_obj([
+    ("folders", b::json_obj([])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj([("st1", b::json_int64(1L))])),
+  ])
+  let kept = b::json_stringify(migrated)
+  let _ = core.folder_take(OPS_WS, migrated)
+  core.folder_scopes.set(OPS_WS, true)
+  // Initial open settles the station.
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  gp_must(st.seen == ["GET /folders"], "initial open: " + st.seen.join(","))
+  fr_answer(st, 0, 200, kept)
+  let _ = rt.run_ready()
+  gp_must(core.folder_lanes.get(DL_ST) is Some(l) && l.settled && !l.busy, "lane settled")
+  // 1) resumed=true with identical auth & sub sends 0 GET /folders.
+  core.folders_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 1, "resumed converged open must send 0 GETs: " + st.seen.join(","))
+  // 2) resumed=false forces a sync.
+  core.folders_opened(DL_ST, resumed=false)
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 2 && st.seen[1] == "GET /folders", "non-resumed open must GET")
+  fr_answer(st, 1, 200, kept)
+  let _ = rt.run_ready()
+  core.folders_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 2, "resumed after re-settle sends 0 GETs")
+  // 3) auth generation bump invalidates cached lane.
+  let _ = core.auth.bump_workspace(OPS_WS)
+  core.folders_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 3 && st.seen[2] == "GET /folders", "auth change must GET")
+  fr_answer(st, 2, 200, kept)
+  let _ = rt.run_ready()
+  // 4) sub change invalidates cached lane.
+  core.folder_lanes.set(DL_ST, SidebarLane::{ busy: false, again: false, settled: true, auth: core.station_gen(DL_ST), sub: "u-old" })
+  core.folders_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 4 && st.seen[3] == "GET /folders", "sub change must GET")
+  fr_answer(st, 3, 200, kept)
+  let _ = rt.run_ready()
+  // 5) Local mutation triggers folders_carry; a failed GET clears settled so next resumed=true retries.
+  let created = gp_call(core, 99, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"navy\",\"name\":\"Navy\"}")
+  gp_must(j_has(created, "ok"), "create folder")
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 5 && st.seen[4] == "GET /folders", "local edit triggers carry")
+  fr_answer(st, 4, 503, "{}")
+  let _ = rt.run_ready()
+  gp_must(core.folder_lanes.get(DL_ST) is Some(l2) && !l2.settled, "failed carry clears settled")
+  core.folders_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 6 && st.seen[5] == "GET /folders", "resumed after failed carry must retry")
+}
+
+test "personal folders: workspace commit skips 20 converged stations and migrates unsettled ones" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, "acct-folder-fanout")
+  let db = match store::open_account_db(shell.sh, "acct-folder-fanout") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let stations : Array[FileStation] = []
+  let roster : Array[String] = []
+  let migrated_pairs : Array[(String, b::Json)] = []
+  for i in 1..<21 {
+    let sid = "st" + i.to_string()
+    stations.push(FileStation::new())
+    roster.push("{\"id\":\"" + sid + "\",\"name\":\"" + sid + "\",\"online\":true}")
+    if i <= 19 {
+      migrated_pairs.push((sid, b::json_int64(1L)))
+    }
+  }
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, stations[0].transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.membership.account_sub = "u-alice"
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let ws_with_members = "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-alice\"}],\"stations\":[" + roster.join(",") + "]}"
+  let _ = store::upsert_workspace(db, OPS_WS, ws_with_members, confirmed=Some(1000L))
+  let migrated = b::json_obj([
+    ("folders", b::json_obj([])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj(migrated_pairs)),
+  ])
+  let kept = b::json_stringify(migrated)
+  let _ = core.folder_take(OPS_WS, migrated)
+  core.folder_scopes.set(OPS_WS, true)
+  for i in 1..<21 {
+    let addr = OPS_WS + "/st" + i.to_string()
+    core.attach_station_transport(addr, stations[i - 1].transport(), workspace=OPS_WS)
+    let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(addr), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+    core.projects_info_of(OPS_WS).loaded.set(addr, true)
+    core.folders_opened(addr)
+  }
+  let _ = rt.run_ready()
+  // Converge st1..st19; leave st20 failing so it stays unsettled.
+  for i in 0..<19 {
+    gp_must(stations[i].seen == ["GET /folders"], "init st" + (i + 1).to_string())
+    fr_answer(stations[i], 0, 200, kept)
+  }
+  gp_must(stations[19].seen == ["GET /folders"], "init st20")
+  fr_answer(stations[19], 0, 503, "{}")
+  let _ = rt.run_ready()
+  for i in 0..<20 {
+    stations[i].seen.clear()
+    stations[i].held.clear()
+  }
+  // Resumed open + full workspace commit must send 0 GET /folders to all 19 converged stations.
+  for i in 1..<20 { core.folders_opened(OPS_WS + "/st" + i.to_string(), resumed=true) }
+  core.memberships_workspace_committed(OPS_WS, from_full_read=true)
+  let _ = rt.run_ready()
+  for i in 0..<19 {
+    gp_must(stations[i].seen.length() == 0, "converged st" + (i + 1).to_string() + " must get 0 requests, got " + stations[i].seen.join(","))
+  }
+  // Unsettled st20 must retry GET /folders and complete migration.
+  gp_must(stations[19].seen == ["GET /folders"], "unsettled st20 must retry GET /folders: " + stations[19].seen.join(","))
+  fr_answer(stations[19], 0, 200, kept)
+  let _ = rt.run_ready()
+  gp_must(stations[19].seen.length() == 2 && stations[19].seen[1] == "POST /folders/migrate-from-projects", "st20 migrates: " + stations[19].seen.join(","))
+  fr_answer(stations[19], 1, 200, "{\"discoveredFolders\":[]}")
+  let _ = rt.run_ready()
+  gp_must(j_has(shared_field(core.folder_doc(OPS_WS), "migratedStations"), "st20"), "st20 marked migrated: " + b::json_stringify(core.folder_doc(OPS_WS)))
+  // Finish settling any follow-up carry triggered by st20's migration marker.
+  for _ in 0..<4 {
+    let mut moved = false
+    let doc_now = b::json_stringify(core.folder_doc(OPS_WS))
+    for i in 0..<20 {
+      while stations[i].held.length() > 0 {
+        let cb = stations[i].held.remove(0)
+        let _ = cb(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("Content-Type", "application/json")], body: doc_now.to_bytes() }))
+        let _ = rt.run_ready()
+        moved = true
+      }
+    }
+    if !moved { break }
+  }
+  for i in 0..<20 {
+    stations[i].seen.clear()
+    stations[i].held.clear()
+  }
+  // Once all 20 stations converged (including st20), resumed open + full commit sends 0 requests.
+  for i in 1..<21 { core.folders_opened(OPS_WS + "/st" + i.to_string(), resumed=true) }
+  core.memberships_workspace_committed(OPS_WS, from_full_read=true)
+  let _ = rt.run_ready()
+  for i in 0..<20 {
+    gp_must(stations[i].seen.length() == 0, "all 20 converged st" + (i + 1).to_string() + " must get 0 requests, got " + stations[i].seen.join(","))
+  }
+  // station_stream_missed triggers folders_carry on the affected station.
+  core.station_stream_missed(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  gp_must(stations[0].seen.contains("GET /folders"), "missed stream must trigger GET /folders: " + stations[0].seen.join(","))
+}
+
+test "personal folders: soon_tx rollback clears lane.settled so resumed open and commit recover" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "acct-folder-soon-rb")
+  let db = match store::open_account_db(sh.sh, "acct-folder-soon-rb") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.membership.account_sub = "u-alice"
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-alice\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(DL_ST), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  core.projects_info_of(OPS_WS).loaded.set(DL_ST, true)
+  let base_doc = b::json_obj([
+    ("folders", b::json_obj([])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj([("st1", b::json_int64(1L))])),
+  ])
+  let _ = core.folder_take(OPS_WS, base_doc)
+  core.folder_scopes.set(OPS_WS, true)
+  let tentative = b::json_obj([
+    ("folders", b::json_obj([("navy", b::json_obj([("id", b::json_str("navy")), ("name", b::json_str("Navy")), ("updatedAt", b::json_int64(10L)), ("rev", b::json_int64(1L))]))])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj([("st1", b::json_int64(1L))])),
+  ])
+  let tentative_raw = b::json_stringify(tentative)
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  fr_answer(st, 0, 200, tentative_raw)
+  let _ = rt.run_ready()
+  gp_must(core.folder_lanes.get(DL_ST) is Some(l) && l.settled, "lane settled after staged write")
+  // Fail the deferred commit so folder_take's staged update rolls back.
+  sh.fail_commits = 1
+  gp_must(db.flush_soon() is sql::SqlResult::Err(_), "soon_tx rollback")
+  core.folders_sync_soon_losses()
+  gp_must(core.folder_lanes.get(DL_ST) is Some(l2) && !l2.settled, "rollback must clear lane.settled")
+  st.seen.clear()
+  st.held.clear()
+  core.folders_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  gp_must(st.seen == ["GET /folders"], "resumed open after rollback must GET /folders: " + st.seen.join(","))
+  fr_answer(st, 0, 200, tentative_raw)
+  let _ = rt.run_ready()
+  gp_must(db.flush_soon() is sql::SqlResult::Ok(_), "recovered commit")
+  gp_must(live_folder(core.folder_doc(OPS_WS), "navy"), "navy restored after recovery")
+  db.close()
+  sh.dispose()
+}
+
+test "personal folders: early exit during project migration still propagates merged folders to settled peer" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "acct-folder-early-prop")
+  let db = match store::open_account_db(sh.sh, "acct-folder-early-prop") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let st_a = FileStation::new()
+  let st_b = FileStation::new()
+  let addr_a = OPS_WS + "/st1"
+  let addr_b = OPS_WS + "/st2"
+  let core = ClientCore::new(OPS_WS, addr_a, rt, db, st_a.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.membership.account_sub = "u-alice"
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-alice\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"A\",\"online\":true},{\"id\":\"st2\",\"name\":\"B\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(addr_a, st_a.transport(), workspace=OPS_WS)
+  core.attach_station_transport(addr_b, st_b.transport(), workspace=OPS_WS)
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(addr_a), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(addr_b), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  core.projects_info_of(OPS_WS).loaded.set(addr_a, true)
+  let base_a = b::json_obj([
+    ("folders", b::json_obj([])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj([("st1", b::json_int64(1L))])),
+  ])
+  let _ = core.folder_take(OPS_WS, base_a)
+  core.folder_scopes.set(OPS_WS, true)
+  core.folders_opened(addr_a)
+  let _ = rt.run_ready()
+  fr_answer(st_a, 0, 200, b::json_stringify(base_a))
+  let _ = rt.run_ready()
+  gp_must(core.folder_lanes.get(addr_a) is Some(la) && la.settled, "st1 settled")
+  st_a.seen.clear()
+  st_a.held.clear()
+  // st2 has NOT loaded projects_info and lacks its migratedStations marker, yet returns a new folder "coral".
+  let from_b = b::json_obj([
+    ("folders", b::json_obj([("coral", b::json_obj([("id", b::json_str("coral")), ("name", b::json_str("Coral")), ("updatedAt", b::json_int64(20L)), ("rev", b::json_int64(1L))]))])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj([("st1", b::json_int64(1L))])),
+  ])
+  core.folders_opened(addr_b)
+  let _ = rt.run_ready()
+  gp_must(st_b.seen == ["GET /folders"], "st2 initial GET")
+  fr_answer(st_b, 0, 200, b::json_stringify(from_b))
+  let _ = rt.run_ready()
+  gp_must(live_folder(core.folder_doc(OPS_WS), "coral"), "coral merged from st2")
+  gp_must(st_a.seen == ["GET /folders"], "early exit on st2 must still propagate to settled st1: " + st_a.seen.join(","))
+  db.close()
+  sh.dispose()
+}
+
+test "personal folders: same-connection capability drop removes lane and recovery re-fetches" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [])
+  core.membership.account_sub = "u-alice"
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-alice\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(DL_ST), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  core.projects_info_of(OPS_WS).loaded.set(DL_ST, true)
+  core.folder_scopes.set(OPS_WS, true)
+  core.sidebar_lanes.set(DL_ST, SidebarLane::{ busy: false, again: false, settled: true, auth: core.station_gen(DL_ST), sub: "u-alice" })
+  let migrated = b::json_obj([
+    ("folders", b::json_obj([])),
+    ("migratedFromProjects", b::json_obj([("rev", b::json_int64(1L)), ("at", b::json_int64(1L))])),
+    ("order", b::json_obj([("top", b::json_arr([])), ("byFolder", b::json_obj([])), ("rev", b::json_int64(1L)), ("updatedAt", b::json_int64(1L))])),
+    ("migratedStations", b::json_obj([("st1", b::json_int64(1L))])),
+  ])
+  let _ = core.folder_take(OPS_WS, migrated)
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  fr_answer(st, 0, 200, b::json_stringify(migrated))
+  let _ = rt.run_ready()
+  gp_must(core.folder_lanes.get(DL_ST) is Some(l) && l.settled, "initial settled")
+  st.seen.clear()
+  st.held.clear()
+  // Overview on the same connection loses "folders" capability -> lane must be removed.
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(DL_ST), b::json_str("{\"features\":[\"projects\"]}")])
+  (core.events.on_overview_written)(DL_ST, ["features"], [])
+  gp_must(!core.folder_lanes.contains(DL_ST), "stale folder lane removed when capability disappears")
+  // Overview on the same connection regains "folders" capability -> re-opens and sends GET /folders.
+  let _ = core.db.run(sql_station_overview_upsert(), params=[b::json_str(DL_ST), b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  (core.events.on_overview_written)(DL_ST, ["features"], [])
+  let _ = rt.run_ready()
+  gp_must(core.folder_lanes.contains(DL_ST) && st.seen == ["GET /folders"], "capability recovery must re-open and GET /folders: " + st.seen.join(","))
+}

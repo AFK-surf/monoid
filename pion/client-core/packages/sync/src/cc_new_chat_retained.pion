@@ -123,7 +123,24 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
     _ => ""
   }
   let picked = self.choose_picked_one(scope_ws)
-  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw, has_kept_raw=true)
+  let unset_default = picked.is_none() && match kept_raw {
+    Some(base_codec::Json::Null) | None => true
+    Some(base_codec::Json::Str(s)) => s.length() == 0
+    Some(_) => false
+  }
+  let mut prefetched_online : Option[Array[base_codec::Json]] = None
+  let online_override : Option[Array[base_codec::Json]] = if unset_default {
+    match self.choose_online(scope_ws) {
+      Ok((rows, _)) => {
+        prefetched_online = Some(rows)
+        Some(rows)
+      }
+      Err(_) => None
+    }
+  } else {
+    None
+  }
+  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw, has_kept_raw=true, online_override=online_override)
   let mut auto_choice : Option[base_codec::Json] = None
   let chosen = [
     base_codec::json_str(kept),
@@ -134,7 +151,10 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // Only pool/automatic assignment depends on the pool. With a fixed station the background
   // refresh updates the displayed count without reading every online station on reopen.
   if present::station_target_is_pool(target) {
-    let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
+    let up = match prefetched_online {
+      Some(rows) => rows
+      None => match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
+    }
     let (candidates, auto) = match (target, self.overview_cache.page_pool) {
       (present::StationTarget::All, Some((ws, pool))) if ws == scope_ws => (pool, true)
       _ => self.choose_target_pool(scope_ws, target, up)
@@ -191,8 +211,9 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
         }
       }
     } else {
-      // With no choice and no automatic assignment the first online station wins.
-      chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
+      // With no choice and no automatic assignment the first online chat station wins.
+      let chat_up = self.choose_chat_online(scope_ws, up)
+      chosen.push(if chat_up.length() > 0 { or_null(present::cj_get(chat_up[0], "id")) } else { base_codec::Json::Null })
     }
   } else {
     match present::station_target_single(target) {
@@ -212,9 +233,13 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
         }
       }
       Some(_) => {
-        // With no choice and no automatic assignment the first online station wins.
-        let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
-        chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
+        // With no choice and no automatic assignment the first online chat station wins.
+        let up = match prefetched_online {
+          Some(rows) => rows
+          None => match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
+        }
+        let chat_up = self.choose_chat_online(scope_ws, up)
+        chosen.push(if chat_up.length() > 0 { or_null(present::cj_get(chat_up[0], "id")) } else { base_codec::Json::Null })
       }
       None => if kept != id { return None }
     }

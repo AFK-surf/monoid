@@ -213,7 +213,7 @@ test "relay_load picks fastest connected home for probeRelay and throttles relay
     for item in items {
       let (rtt, id, u) = item
       last_done = start_ms + rtt
-      if !pl.relay_sample_done(host_shim::ShellDone::{ id: id, error: "", json: "{\"status\":204}", bytes: None }, last_done) {
+      if !pl.relay_sample_done(host_shim::ShellDone::{ id: id, error: "", json: "{\"status\":200}", bytes: None }, last_done) {
         panic("must handle ping " + u)
       }
     }
@@ -603,5 +603,126 @@ test "relay_load keeps HTTP ping RTT separate from iroh.probeRelay elapsed time 
   }
   if base_codec::json_stringify(p.inbox.host_relay_load()) != "{\"home\":\"https://relay-b.example/\",\"ping\":null}" {
     panic("host_relay_load after home switch must publish ping:null, got " + base_codec::json_stringify(p.inbox.host_relay_load()))
+  }
+}
+
+test "relay_watch_tick probes GET /ping and accepts only 2xx responses" {
+  // 1. URL normalization strips any trailing slashes before appending /ping.
+  if relay_ping_url("https://relay.example") != "https://relay.example/ping" {
+    panic("expected /ping without trailing slash")
+  }
+  if relay_ping_url("https://relay.example/") != "https://relay.example/ping" {
+    panic("expected /ping with single trailing slash")
+  }
+  if relay_ping_url("https://198.51.100.10:24444///") != "https://198.51.100.10:24444/ping" {
+    panic("expected /ping with port and multiple trailing slashes")
+  }
+
+  // 2. Real loopback HTTP test: standard iroh-relay serves 200 only on GET /ping (404 on /generate_204),
+  //    while a redirecting relay returning 302 on /ping must be rejected so the 200 relay wins.
+  ct_ensure_shell()
+  let seq = CtSeq::{ n: 90000L }
+  let (redir_lid, redir_port) = ct_listen(seq)
+  let (iroh_lid, iroh_port) = ct_listen(seq)
+  let redir_acc = seq.next()
+  let iroh_acc = seq.next()
+  host_shim::shell_call(redir_acc, "tcp.accept", "{\"id\":" + redir_lid.to_string() + "}", None)
+  host_shim::shell_call(iroh_acc, "tcp.accept", "{\"id\":" + iroh_lid.to_string() + "}", None)
+
+  let r_redir = "http://127.0.0.1:" + redir_port.to_string()
+  let r_iroh = "http://127.0.0.1:" + iroh_port.to_string() + "/"
+  let cloud_json = "{\"station\":\"st-ping\",\"workspace\":\"w1\",\"origin\":\"https://cloud.example\",\"relay_urls\":[\"" + r_redir + "\",\"" + r_iroh + "\"],\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  let p = wr_plane(cloud_json)
+  p.net.endpoint = 19L
+  p.net.relay_sample.endpoint = 19L
+  p.inbox.listening.store(1)
+  p.net.relay_sample.last_status = [
+    station_mesh::RelayStatusRow::{ url: r_redir, connected: true, conflict: false },
+    station_mesh::RelayStatusRow::{ url: r_iroh, connected: true, conflict: false },
+  ]
+
+  p.relay_watch_tick(1000L, WR_SECS)
+  if p.net.relay_sample.ping_inflight.length() != 2 {
+    panic("expected 2 inflight ping fetches, got " + p.net.relay_sample.ping_inflight.length().to_string())
+  }
+
+  let mut redir_conn = -1L
+  let mut iroh_conn = -1L
+  let mut redir_read = -1L
+  let mut iroh_read = -1L
+  let mut redir_req = ""
+  let mut iroh_req = ""
+  let mut redir_replied = false
+  let mut iroh_replied = false
+  let mut done_count = 0
+  let deadline = host_shim::now_ms() + 10000L
+  while done_count < 2 && host_shim::now_ms() < deadline {
+    match host_shim::wait(50L) {
+      Some(ShellDone(d)) => {
+        if d.id == redir_acc && d.error == "" {
+          redir_conn = station_common::json_int64_field(decoded(d.json), "id").unwrap_or(-1L)
+          if redir_conn >= 0L {
+            redir_read = seq.next()
+            host_shim::shell_call(redir_read, "tcp.read", "{\"id\":" + redir_conn.to_string() + "}", None)
+          }
+        } else if d.id == iroh_acc && d.error == "" {
+          iroh_conn = station_common::json_int64_field(decoded(d.json), "id").unwrap_or(-1L)
+          if iroh_conn >= 0L {
+            iroh_read = seq.next()
+            host_shim::shell_call(iroh_read, "tcp.read", "{\"id\":" + iroh_conn.to_string() + "}", None)
+          }
+        } else if d.id == redir_read {
+          let chunk = match d.bytes { Some(b) => b.to_string(); None => "" }
+          redir_req = redir_req + chunk
+          if !redir_replied && redir_req.contains("\r\n\r\n") {
+            redir_replied = true
+            let resp = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            host_shim::shell_call(seq.next(), "tcp.write", "{\"id\":" + redir_conn.to_string() + "}", Some(resp.to_bytes()))
+          } else if !redir_replied && d.error == "" && chunk.length() > 0 {
+            redir_read = seq.next()
+            host_shim::shell_call(redir_read, "tcp.read", "{\"id\":" + redir_conn.to_string() + "}", None)
+          }
+        } else if d.id == iroh_read {
+          let chunk = match d.bytes { Some(b) => b.to_string(); None => "" }
+          iroh_req = iroh_req + chunk
+          if !iroh_replied && iroh_req.contains("\r\n\r\n") {
+            iroh_replied = true
+            let resp = if iroh_req.starts_with("GET /ping ") {
+              "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+              "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found"
+            }
+            host_shim::shell_call(seq.next(), "tcp.write", "{\"id\":" + iroh_conn.to_string() + "}", Some(resp.to_bytes()))
+          } else if !iroh_replied && d.error == "" && chunk.length() > 0 {
+            iroh_read = seq.next()
+            host_shim::shell_call(iroh_read, "tcp.read", "{\"id\":" + iroh_conn.to_string() + "}", None)
+          }
+        } else if p.net.relay_sample.ping_inflight.contains(d.id) {
+          done_count += 1
+          let _ = p.relay_sample_done(d, 1000L + done_count.to_int64() * 10L)
+        }
+      }
+      _ => ()
+    }
+  }
+  ct_close_handle(seq, "tcp.close", redir_conn)
+  ct_close_handle(seq, "tcp.close", iroh_conn)
+  ct_close_handle(seq, "tcp.unlisten", redir_lid)
+  ct_close_handle(seq, "tcp.unlisten", iroh_lid)
+
+  if done_count != 2 {
+    panic("expected both loopback ping fetches to finish, got " + done_count.to_string())
+  }
+  if !iroh_req.starts_with("GET /ping ") {
+    panic("iroh relay must be probed with GET /ping, saw: " + iroh_req)
+  }
+  if !redir_req.starts_with("GET /ping ") {
+    panic("redirect relay must be probed with GET /ping, saw: " + redir_req)
+  }
+  if p.net.relay_sample.home != r_iroh {
+    panic("200 /ping relay must win over 302 relay, got home=" + p.net.relay_sample.home)
+  }
+  if p.net.relay_sample.ping_relay != station_mesh::bare_relay_url(r_iroh) {
+    panic("expected ping_relay=" + station_mesh::bare_relay_url(r_iroh) + ", got " + p.net.relay_sample.ping_relay)
   }
 }

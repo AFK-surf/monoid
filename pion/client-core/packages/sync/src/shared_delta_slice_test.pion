@@ -235,3 +235,81 @@ test "shared delta: session archive on duplicate thread protects first listed ro
   ses_must(d1_rows.length() == 1 && sql::col_text(d1_rows[0], 0) == "dup-z-d1-1", "z-d1 protected from stale slice overwrite")
   sh.dispose()
 }
+
+/// Row `i`, of the second slice where 20 to 23: 20 asks something of message 4, 22 and 23 have an agent of their own, whose
+/// message 7 of 23 is unread.
+fn sds_own_row(i : Int, rev : Int) -> base_codec::Json {
+  let row = ses_shared_row(i, rev~)
+  let agent = "s" + i.to_string()
+  let worked = fn(r : base_codec::Json) -> base_codec::Json {
+    j_set_field(j_set_field(r, "session", base_codec::json_str(agent)), "agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(agent)), ("process", base_codec::json_str("running")), ("pending", base_codec::json_int(0))])]))
+  }
+  match i {
+    20 => j_set_field(row, "need", base_codec::json_obj([("seq", base_codec::json_int(4)), ("message", base_codec::json_obj([("seq", base_codec::json_int(4)), ("text", base_codec::json_str("Ship it?"))]))]))
+    22 => worked(row)
+    23 => j_set_field(worked(row), "said", base_codec::json_obj([("n", base_codec::json_int(7)), ("other", base_codec::json_int(7)), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str(agent))]))
+    _ => row
+  }
+}
+
+test "shared delta: what the viewer did of a chat, heard between two slices, leaves the chat's row of the list to be written" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "slice-own-marks")
+  let ev = core.events
+  let db = ev.db
+  let before : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<24 {
+    before.push(sds_own_row(i, 1))
+    truth.push(sds_own_row(i, 2))
+  }
+  b6c1_seed_baseline(ev, before)
+  let _ = pcb_ok(db.flush_soon())
+  let answers : Array[effect::Exit[Int]] = []
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, body, k) {
+      ses_must(m == "POST" && p == "/changed/shared", "expected shared delta")
+      k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, truth, headers=[("etag", "fresh")])))
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  sy.set_auth_tracker(AuthGenTracker::new())
+  let _ = rt.fork_quiet_named("shared-own-marks", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let heard = [false]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if !heard[0] && ev.woke.shared_delta_projected > 0 {
+      heard[0] = true
+      ses_must(mt_rows(db, "SELECT 1 FROM shared_sidecar s JOIN chat c ON c.station = s.station AND c.id = s.id WHERE s.id IN ('sh-20','sh-21','sh-22','sh-23') AND s.digest LIKE '%-1' AND c.unread = (s.id = 'sh-23')").length() == 4, "the four still as they were, 23 unread")
+      // (let go of what 20 asks, named in 21, 22 muted and 23 read as their agents are given more to do)
+      let _ = pcb_ok(ev.apply_sse_batch([
+        wire::Event::{ id: Some("own.1"), name: "dismiss", data: "{\"thread\":320,\"n\":4}" },
+        wire::Event::{ id: Some("own.2"), name: "mentioned", data: "{\"thread\":321,\"n\":9}" },
+        wire::Event::{ id: Some("own.3"), name: "session-pending", data: "{\"key\":\"s22\",\"pending\":1}" },
+        wire::Event::{ id: Some("own.4"), name: "muted", data: "{\"thread\":322,\"muted\":true}" },
+        wire::Event::{ id: Some("own.5"), name: "session-pending", data: "{\"key\":\"s23\",\"pending\":1}" },
+        wire::Event::{ id: Some("own.6"), name: "read", data: "{\"thread\":323,\"n\":7}" },
+      ]))
+    }
+    true
+  })
+  ses_must(heard[0] && answers.length() == 1 && answers[0] is effect::Exit::Succeeded(_), "the list told")
+  for i in 20..<24 {
+    let row = mt_rows(db, "SELECT c.json, s.digest, c.unread FROM chat c JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id WHERE c.id = 'sh-" + i.to_string() + "'")
+    ses_must(row.length() == 1 && sql::col_text(row[0], 1) == "dig-" + i.to_string() + "-2", i.to_string() + " as the list has it: " + sql::col_text(row[0], 1))
+    let text = sql::col_text(row[0], 0)
+    ses_must(text.contains("\"lastActiveAt\":120" + i.to_string() + ","), i.to_string() + " its row: " + text)
+    if i == 20 { ses_must(text.contains("\"dismissed\":true"), "still let go of: " + text) }
+    if i == 21 { ses_must(text.contains("\"mentionedSeq\":9"), "still named: " + text) }
+    if i == 22 { ses_must(text.contains("\"muted\":true"), "still muted: " + text) }
+    if i == 23 { ses_must(sql::col_opt_int64(row[0], 2) == Some(0L), "still read: " + text) }
+  }
+  ses_must(ev.read_sync_tag("shared") is Some(("fresh", _)), "the list whole: its validator stands")
+  sh.dispose()
+}

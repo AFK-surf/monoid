@@ -1,0 +1,31 @@
+test "linkPreview typed view: roundtrip, null stripping, I54 validation, and same_view" {
+  let full = "{\"kind\":\"pr\",\"url\":\"https://example.com/pr/1\",\"title\":\"Fix\",\"description\":\"desc\",\"site\":\"Git\",\"icon\":\"i1\",\"image\":\"im1\",\"repository\":\"org/repo\",\"number\":1,\"state\":\"open\",\"author\":{\"login\":\"lin\",\"avatar\":\"av1\"},\"additions\":10,\"deletions\":2,\"changedFiles\":1,\"comments\":3,\"labels\":[\"bug\"],\"checks\":{\"passed\":4,\"failed\":1,\"pending\":0},\"workflow\":\"CI\",\"branch\":\"main\",\"commit\":\"abc123\",\"startedAt\":1700000000,\"finishedAt\":1700000100,\"elapsed\":\"1m 40s\",\"counts\":{\"passed\":4,\"failed\":1},\"jobs\":[{\"name\":\"test\",\"step\":\"run\",\"url\":\"https://example.com/job/1\"}],\"updatedAt\":1700000100,\"time\":{\"updatedAt\":{\"at\":1700000100,\"ago\":\"1m\",\"full\":\"full\",\"until\":\"\",\"past\":true}}}"
+  guard view_read("linkPreview", full) is Some(TypedView::LinkPreview(v)) else { panic("full linkPreview rejected") }
+  if !is_view_topic("linkPreview") || view_is_sensitive(TypedView::LinkPreview(v)) { panic("linkPreview topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::LinkPreview(v))
+  if name != "linkPreview" || wire != full { panic("linkPreview wire mismatch: " + wire) }
+  guard view_read("linkPreview", wire) is Some(v2) && same_view(Some(TypedView::LinkPreview(v)), Some(v2)) else { panic("linkPreview roundtrip mismatch") }
+  if same_view(Some(TypedView::LinkPreview(v)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..v, state: Some("merged") }))) { panic("linkPreview state diff failed") }
+  if same_view(Some(TypedView::LinkPreview(v)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..v, number: Some(2L) }))) { panic("linkPreview number diff failed") }
+
+  // None omitted via strip_null_fields; explicit nulls accepted on decode; fractional stamp.at preserved.
+  let min = "{\"kind\":\"page\"}"
+  guard view_read("linkPreview", "{\"kind\":\"page\",\"title\":null,\"checks\":null,\"counts\":null,\"jobs\":null,\"extra\":true}") is Some(TypedView::LinkPreview(mv)) else { panic("min linkPreview rejected") }
+  if view_text(TypedView::LinkPreview(mv)).1 != min { panic("linkPreview strip_null_fields mismatch: " + view_text(TypedView::LinkPreview(mv)).1) }
+  let frac = "{\"kind\":\"page\",\"time\":{\"updatedAt\":{\"at\":1700000100.5,\"ago\":\"1m\",\"full\":\"full\",\"until\":\"\",\"past\":true}}}"
+  guard view_read("linkPreview", frac) is Some(TypedView::LinkPreview(fv)) else { panic("fractional stamp.at rejected") }
+  if view_text(TypedView::LinkPreview(fv)).1 != frac { panic("linkPreview fractional stamp.at mismatch: " + view_text(TypedView::LinkPreview(fv)).1) }
+
+  // Invalid shapes, fractional integers, and out-of-range I54 rejected.
+  let bads = [
+    ("missing kind", "{\"title\":\"x\"}"),
+    ("number > I54", "{\"kind\":\"pr\",\"number\":9007199254740992}"),
+    ("checks failed < -I54", "{\"kind\":\"pr\",\"checks\":{\"passed\":0,\"failed\":-9007199254740992,\"pending\":0}}"),
+    ("counts value > I54", "{\"kind\":\"run\",\"counts\":{\"passed\":9007199254740992}}"),
+    ("counts value fractional near I54", "{\"kind\":\"run\",\"counts\":{\"passed\":9007199254740990.5}}"),
+    ("updatedAt > I54", "{\"kind\":\"pr\",\"updatedAt\":9007199254740992}"),
+  ]
+  for pair in bads {
+    if view_read("linkPreview", pair.1).is_some() { panic("linkPreview accepted invalid case: " + pair.0) }
+  }
+}

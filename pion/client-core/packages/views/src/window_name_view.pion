@@ -104,7 +104,11 @@ fn fv_window_base_name(w : base_codec::Json, lang : String) -> Option[String] {
     "weekly" => Some(i18n::tr(lang, "core-logic.format.window.weekly"))
     "monthly" => Some(i18n::tr(lang, "core-logic.format.window.monthly"))
     "trial" => Some(i18n::tr(lang, "core-logic.format.window.trial"))
-    "bonus" => Some(i18n::tr(lang, "core-logic.format.window.bonus"))
+    "bonus" =>
+    match base_codec::json_get(w, "scope") {
+      Some(base_codec::Json::Str("grok-3p")) => Some(i18n::tr(lang, "core-logic.format.window.thirdPartyBonus"))
+      _ => Some(i18n::tr(lang, "core-logic.format.window.bonus"))
+    }
     "premium" => Some(i18n::tr(lang, "core-logic.format.window.premium"))
     "limit" => Some(i18n::tr(lang, "core-logic.format.window.limit"))
     _ => None
@@ -200,7 +204,11 @@ fn fv_window_base_mark(w : base_codec::Json, lang : String) -> Option[(String, I
     "weekly" => Some(("W", 2))
     "monthly" => Some(("M", 3))
     "trial" => Some((i18n::tr(lang, "core-logic.format.window.trial"), 1))
-    "bonus" => Some((i18n::tr(lang, "core-logic.format.window.bonus"), 1))
+    "bonus" =>
+    match base_codec::json_get(w, "scope") {
+      Some(base_codec::Json::Str("grok-3p")) => Some((i18n::tr(lang, "core-logic.format.window.thirdPartyMark"), 4))
+      _ => Some((i18n::tr(lang, "core-logic.format.window.bonus"), 1))
+    }
     "premium" => Some((i18n::tr(lang, "core-logic.format.window.premium"), 1))
     "limit" => Some((i18n::tr(lang, "core-logic.format.window.limit"), 1))
     _ => None

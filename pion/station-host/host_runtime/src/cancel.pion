@@ -1,82 +1,46 @@
+import "par"
+
+struct WakeReg {
+  wake : Wake
+  signaled : AtomicInt
+}
+
+fn WakeReg::signal_once(self : WakeReg) -> Unit {
+  if self.signaled.load() == 0 && self.signaled.fetch_add(1) == 0 {
+    self.wake.signal()
+  }
+}
+
 // Registration and close share the lock with cancel so a descriptor can never
 // be reused while another thread is still signaling its previous owner.
 pub struct CancelToken {
-  stopped : AtomicInt
-  wakes : Mutex[Array[Wake]]
-  // Channel waits need no descriptor. Each wait owns one gate, shared with its parents.
-  gates : Mutex[Array[Channel[Unit]]]
+  inner : par::CancelToken
+  wakes : Mutex[Array[WakeReg]]
   parents : ImmArray[CancelToken]
 }
 
 pub fn CancelToken::new() -> CancelToken {
-  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), gates: Mutex::new([]), parents: [] }
+  CancelToken::{ inner: par::CancelToken::new(), wakes: Mutex::new([]), parents: [] }
 }
 
 /// Cancelling the parent also cancels this token. The parent retains only active wakes.
 pub fn CancelToken::child(parent : CancelToken) -> CancelToken {
-  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), gates: Mutex::new([]), parents: [parent] }
+  CancelToken::{ inner: par::CancelToken::child(parent.inner), wakes: Mutex::new([]), parents: [parent] }
 }
 
 /// Returns a token that is cancelled as soon as either `a` or `b` is cancelled, without storing
 /// references on `a` or `b` (no retention on long-lived station tokens).
 pub fn CancelToken::any(a : CancelToken, b : CancelToken) -> CancelToken {
-  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), gates: Mutex::new([]), parents: [a, b] }
+  CancelToken::{ inner: par::CancelToken::any(a.inner, b.inner), wakes: Mutex::new([]), parents: [a, b] }
 }
 
-pub fn cancelled(t : CancelToken) -> Bool {
-  if t.stopped.load() != 0 { return true }
-  for p in t.parents {
-    if cancelled(p) { return true }
-  }
-  false
-}
+pub fn cancelled(t : CancelToken) -> Bool { t.inner.is_cancelled() }
 
 pub fn cancel(t : CancelToken) -> Unit {
+  t.inner.cancel()
   t.wakes.with_lock(fn(wakes) {
-    if t.stopped.load() == 0 {
-      t.stopped.store(1)
-      for wake in wakes { wake.signal() }
-    }
+    for reg in wakes { reg.signal_once() }
   })
-  close_gates(t.gates)
-}
-
-// Closing a channel only signals its waiters. It cannot call back into the owner of this list.
-fn close_gates(list : Mutex[Array[Channel[Unit]]]) -> Unit {
-  list.with_lock(fn(gates) {
-    for gate in gates { gate.close() }
-    gates.clear()
-  })
-}
-
-// Each wait creates a fresh channel, so it can serve as its own registration key.
-fn remove_gate(list : Mutex[Array[Channel[Unit]]], gate : Channel[Unit]) -> Unit {
-  list.with_lock(fn(gates) {
-    for i in 0..<gates.length() {
-      if physical_equal(gates[i], gate) {
-        gates[i] = gates[gates.length() - 1]
-        let _ = gates.pop()
-        break
-      }
-    }
-  })
-}
-
-// A stop before registration closes the gate here. A later one finds it under the same lock.
-// Never take a parent's lock while holding a child's. Two parents may have an ancestor in common.
-fn attach_gate(t : CancelToken, gate : Channel[Unit]) -> Unit {
-  let added = t.gates.with_lock(fn(gates) -> Bool {
-    if t.stopped.load() != 0 { gate.close(); return false }
-    for g in gates { if physical_equal(g, gate) { return false } }
-    gates.push(gate)
-    true
-  })
-  if added { for p in t.parents { attach_gate(p, gate) } }
-}
-
-fn detach_gate(t : CancelToken, gate : Channel[Unit]) -> Unit {
-  remove_gate(t.gates, gate)
-  for p in t.parents { detach_gate(p, gate) }
 }
 
 /// Waits for cancellation. Returns false if the time runs out first.
@@ -85,13 +49,13 @@ pub fn CancelToken::wait_ms(self : CancelToken, ms : Int64) -> Bool {
   never.recv_until(self, ms) is Stopped
 }
 
-fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
+fn attach_wake(t : CancelToken, reg : WakeReg) -> Unit {
   t.wakes.with_lock(fn(wakes) {
-    wakes.push(wake)
-    if t.stopped.load() != 0 { wake.signal() }
+    wakes.push(reg)
+    if t.inner.is_cancelled() { reg.signal_once() }
   })
   for p in t.parents {
-    attach_wake(p, wake)
+    attach_wake(p, reg)
   }
 }
 
@@ -100,7 +64,7 @@ fn detach_wake(t : CancelToken, fd : Int) -> Option[Wake] {
   t.wakes.with_lock(fn(wakes) {
     let mut i = 0
     while i < wakes.length() {
-      let wake = wakes[i]
+      let wake = wakes[i].wake
       if wake.reader == fd {
         wakes[i] = wakes[wakes.length() - 1]
         let _ = wakes.pop()
@@ -118,7 +82,7 @@ fn detach_wake(t : CancelToken, fd : Int) -> Option[Wake] {
 
 pub fn subscribe(t : CancelToken) -> Int {
   let wake = match Wake::open() { Ok(v) => v; Err(_) => return -1 }
-  attach_wake(t, wake)
+  attach_wake(t, WakeReg::{ wake, signaled: AtomicInt::new(0) })
   wake.reader
 }
 

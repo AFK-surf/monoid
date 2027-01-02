@@ -899,3 +899,63 @@ test "w34 read_sums retains MARKS_POINTS_MISS backfill when another wait row fai
   sh.dispose()
   w200_wal_cleanup(dir, path)
 }
+
+test "marks dirty batch uses chat_marks index, evicts on DROP INDEX, and skips hint when indexes_later" {
+  let (db, sh, dir, path) = w200_wal_open("w10-marks-dirty")
+  w200_roster(db, 1)
+  let st = w200_st(1)
+  let big = w200_opened_blob(4096)
+  for k in 0..<8 { w200_put_chat(db, st, "c" + k.to_string(), 100 + k, k, "T" + k.to_string(), "[]") }
+  let big_json = "{\"id\":\"c_unmarked\",\"title\":\"UnmarkedBig\",\"opened\":" + big + "}"
+  let _ = w200_ok(db.run(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'c_unmarked', 0, 120, 120, 'c_unmarked', 1795460000000, 0, NULL, 0, 0, ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(big_json)],
+  ))
+  let _ = w200_ok(store::derive_chat_step_in(db, 64))
+  let params = [base_codec::json_str("[\"c0\",\"c_unmarked\"]"), base_codec::json_str(st)]
+  let eqp = fn(q : String) -> String {
+    let parts : Array[String] = []
+    for r in w200_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) { parts.push(sql::col_text(r, 3)) }
+    parts.join(" | ")
+  }
+  let p_idx = eqp(MARKS_DIRTY)
+  let p_plain = eqp(MARKS_DIRTY_PLAIN)
+  w200_must(p_idx.contains("SEARCH c USING INDEX chat_marks (station=? AND archived=? AND id=?)") && !p_idx.contains("sqlite_autoindex_chat_1"), "indexed plan: " + p_idx)
+  w200_must(p_plain.contains("sqlite_autoindex_chat_1"), "plain plan hits pk: " + p_plain)
+
+  let memo = MarksMemo::new()
+  let _ = w200_project(db, memo, false)
+  let check_dirty = fn(label : String, tag : String, ids : Array[String], want_idx : Int, want_plain : Int) -> String {
+    w200_put_chat(db, st, "c0", 100, 0, tag, "[]")
+    memo.changed(st, ids)
+    let from = sh.ran.length()
+    let got = w200_project(db, memo, false)
+    let n_idx = w200_count_sql(sh, from, MARKS_DIRTY)
+    let n_plain = w200_count_sql(sh, from, MARKS_DIRTY_PLAIN)
+    w200_must(n_idx == want_idx && n_plain == want_plain, label + " idx=" + n_idx.to_string() + " plain=" + n_plain.to_string())
+    w200_must(got == w200_project(db, MarksMemo::new(), false), label + " parity")
+    got
+  }
+  w200_must(db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks"), "chat_marks ready")
+  let got1 = check_dirty("indexed", "A", ["c0", "c_unmarked"], 1, 0)
+  w200_must(!got1.contains("c_unmarked") && got1.contains("\"c2\""), "unmarked excluded and c2 present")
+
+  // Flip marked chat c2 to unmarked (tone=NULL, asks=0, led=0) and verify removal on dirty refresh.
+  let _ = w200_ok(db.run("UPDATE chat SET tone=NULL, asks=0, led=0, unread=0 WHERE station=? AND id='c2'", params=[base_codec::json_str(st)]))
+  let got2 = check_dirty("clear_mark", "A2", ["c0", "c2", "c_unmarked"], 1, 0)
+  w200_must(!got2.contains("\"c2\"") && !got2.contains("c_unmarked"), "cleared c2 and unmarked absent")
+
+  // indexes_later skips MARKS_DIRTY and goes straight to MARKS_DIRTY_PLAIN.
+  db.indexes_later.set("chat_marks", true)
+  let _ = check_dirty("indexes_later", "B", ["c0", "c_unmarked"], 0, 1)
+  db.indexes_later.remove("chat_marks")
+
+  // DROP INDEX chat_marks: evicts verified_tables entry and transparently falls back with identical output.
+  let _ = w200_ok(db.exec("DROP INDEX chat_marks"))
+  let _ = check_dirty("drop_index_fallback", "C", ["c0", "c_unmarked"], 1, 1)
+  w200_must(!db.verified_tables.contains("chat_marks"), "chat_marks evicted after DROP INDEX")
+  let _ = check_dirty("post_evict_plain", "D", ["c0", "c_unmarked"], 0, 1)
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}

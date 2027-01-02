@@ -3,6 +3,7 @@ import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
 import { DurableObject } from "cloudflare:workers";
+import type { RefreshOutcome } from "../src/account";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, ServiceStatus as ProductionServiceStatus, Station as ProductionStation } from "../src/index";
 import { resetAfkCacheForTests } from "../src/afk";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
@@ -1228,6 +1229,21 @@ export class Station extends ProductionStation {
 const accountBlocking = new Map<string, number>();
 
 export class Account extends ProductionAccount {
+  #refreshOutcomes: RefreshOutcome[] = [];
+  /** What became of its refreshes so far, as `onRefreshOutcome` was told (refresh-outcome.test.ts). */
+  refreshOutcomes() {
+    return this.#refreshOutcomes;
+  }
+  /** Puts `ended` in its store as one moved in from elsewhere might hold it. */
+  setEnded(ended: unknown): void {
+    const data = this.ctx.storage.kv.get<Record<string, unknown>>("account")!;
+    data.ended = ended;
+    this.ctx.storage.kv.put("account", data);
+  }
+  protected override onRefreshOutcome(response: Response, outcome: RefreshOutcome): Response {
+    this.#refreshOutcomes.push(outcome);
+    return super.onRefreshOutcome(response, outcome);
+  }
   storedProof() {
     return Object.hasOwn(this.ctx.storage.kv.get<object>("account")!, "proof");
   }

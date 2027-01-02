@@ -32,6 +32,8 @@ pub struct PluginsRead {
   quarantines : Map[String, (String, Int64, Int64)]
   /// First `provider` API issue code reported by the station, by id.
   api_issues : Map[String, String]
+  /// First `connect` API issue code reported by the station, by id.
+  connect_api_issues : Map[String, String]
 }
 
 /// What this device may do with them (`PluginsViewer`).
@@ -99,6 +101,7 @@ pub fn plugins_read_of(answer : bc::Json, ws : String) -> Option[PluginsRead] {
   for e in registry.entries { installed.set(e.id, true) }
   let states : Map[String, (String, String)] = Map::new()
   let api_issues : Map[String, String] = Map::new()
+  let connect_api_issues : Map[String, String] = Map::new()
   let listed = pv_arr(answer, "plugins")
   for i in 0..<pv_cap(listed.length(), reg::MAX_PLUGINS) {
     let p = listed[i]
@@ -109,12 +112,23 @@ pub fn plugins_read_of(answer : bc::Json, ws : String) -> Option[PluginsRead] {
         let s = pv_s(p, "state")
         states.set(id, (if pv_state_known(s) { s } else { "invalid" }, plugins_cut(pv_s(p, "why"), PLUGIN_WHY_BYTES)))
         let issues = pv_arr(p, "apiIssues")
+        let mut got_provider = false
+        let mut got_connect = false
         for k in 0..<pv_cap(issues.length(), 32) {
           let issue = issues[k]
-          if pv_is_obj(issue) && pv_s(issue, "path").contains("provider") {
-            let code = plugins_cut(pv_s(issue, "code"), PLUGIN_KEY_BYTES)
-            if code != "" { api_issues.set(id, code); break }
+          if !pv_is_obj(issue) { continue }
+          let path = pv_s(issue, "path")
+          let code = plugins_cut(pv_s(issue, "code"), PLUGIN_KEY_BYTES)
+          if code == "" { continue }
+          if !got_provider && path.contains("provider") {
+            api_issues.set(id, code)
+            got_provider = true
           }
+          if !got_connect && path.contains("connect") {
+            connect_api_issues.set(id, code)
+            got_connect = true
+          }
+          if got_provider && got_connect { break }
         }
       }
       _ => ()
@@ -141,7 +155,7 @@ pub fn plugins_read_of(answer : bc::Json, ws : String) -> Option[PluginsRead] {
     None => ()
   }
   let head_ok = pv_get(answer, "headOk") is Some(bc::Json::Bool(true))
-  Some(PluginsRead::{ registry, head_ok, states, quarantines, api_issues })
+  Some(PluginsRead::{ registry, head_ok, states, quarantines, api_issues, connect_api_issues })
 }
 
 // ---- lengths ----
@@ -298,7 +312,25 @@ pub fn plugin_tier_of_grant(key : String, params : Array[String]) -> String {
   }
 }
 
-fn pv_permissions_of(all : Array[bc::Json]) -> (cb::Rows[cb::TypedPluginPermission], Int) {
+/// Extracts `json_body` `path` / `jsonField` from the plugin manifest for a `secret.inject` grant without altering `granted_caps`.
+fn pv_secret_inject_detail(m : Option[proto::Manifest], key : String) -> (String, String) {
+  let manifest = match m {
+    Some(x) => x
+    None => return ("", "")
+  }
+  for s in manifest.capabilities.secrets {
+    if s.key == key {
+      match s.inject {
+        Some(i) if i.location == "json_body" && (i.path != "" || i.json_field != "") =>
+        return (i.path, i.json_field)
+        _ => return ("", "")
+      }
+    }
+  }
+  ("", "")
+}
+
+fn pv_permissions_of(all : Array[bc::Json], manifest : Option[proto::Manifest]) -> (cb::Rows[cb::TypedPluginPermission], Int) {
   let mut left = PLUGIN_PARAMS_BUDGET
   let out : Array[cb::TypedPluginPermission] = []
   for g in all {
@@ -310,10 +342,23 @@ fn pv_permissions_of(all : Array[bc::Json]) -> (cb::Rows[cb::TypedPluginPermissi
     } else {
       ("", [])
     }
+    let shown_raw = if key == "secret.inject" && raw.length() == 3 {
+      let (path, json_field) = pv_secret_inject_detail(manifest, raw[0])
+      if path != "" || json_field != "" {
+        let next = raw.copy()
+        next.push(path)
+        if json_field != "" { next.push(json_field) }
+        next
+      } else {
+        raw
+      }
+    } else {
+      raw
+    }
     let params : Array[String] = []
     let ckey = plugins_cut(key, PLUGIN_KEY_BYTES)
     let mut truncated = ckey != key
-    for p in raw {
+    for p in shown_raw {
       if params.length() >= PLUGIN_MOST_PARAMS { truncated = true; break }
       let (c, n) = plugins_cut_cost(p, PLUGIN_PARAM_BYTES, true)
       if n > left { truncated = true; break }
@@ -399,6 +444,39 @@ pub fn plugin_runtime_of(manifest : String, granted : String) -> Option[cb::Type
   pv_runtime_of(manifest, pv_granted_of(granted), None)
 }
 
+fn pv_connect_of(manifest : String, granted_caps : String, api_issue : Option[String]) -> Option[cb::TypedPluginConnect] {
+  let m = match proto::parse_manifest(manifest) { Ok(m) => m; Err(_) => return None }
+  let keys = match proto::granted_keys(m, granted_caps) { Ok(ks) => ks; Err(_) => return None }
+  let eff = proto::effective_manifest(m, keys)
+  let cc = match eff.contributes.connect { Some(cc) => cc; None => return None }
+  let secrets : Array[cb::TypedPluginSecretField] = []
+  for s in eff.capabilities.secrets {
+    if s.signin.is_some() { continue }
+    let slabel = pv_fits_str(s.label, PLUGIN_NAME_BYTES)
+    secrets.push(cb::TypedPluginSecretField::{ key: s.key, label: if slabel != "" { slabel } else { s.key } })
+  }
+  let label = pv_fits_str(cc.label, PLUGIN_NAME_BYTES)
+  let summary = pv_fits_str(eff.summary, PLUGIN_SUMMARY_BYTES)
+  let supports_verify = proto::connect_v2(eff) && proto::connect_has_capability(eff, "verify")
+  Some(cb::TypedPluginConnect::{
+    kind: cc.kind,
+    label: if label != "" { Some(label) } else { None },
+    summary: if summary != "" { Some(summary) } else { None },
+    identity_mode: cc.identity_mode,
+    transports: cb::Rows::of(cc.transports),
+    capabilities: cb::Rows::of(cc.capabilities),
+    secrets: cb::Rows::of(secrets),
+    api_issue,
+    supports_verify: Some(supports_verify),
+  })
+}
+
+/// What a `contributes.connect` plugin the manifest names and `granted_caps` gives says of its connect contract.
+/// Never carries any secret values — only declared credential field keys and labels.
+pub fn plugin_connect_of(manifest : String, granted_caps : String) -> Option[cb::TypedPluginConnect] {
+  pv_connect_of(manifest, granted_caps, None)
+}
+
 // ---- the topics ----
 
 fn pv_row_parts(read : PluginsRead, e : reg::InstalledPlugin) -> (cb::TypedPluginRow, String, Array[bc::Json]) {
@@ -423,6 +501,7 @@ fn pv_row_parts(read : PluginsRead, e : reg::InstalledPlugin) -> (cb::TypedPlugi
     chat_list_views: pv_opt_slots(pv_slot_views(m, granted, "chat_list", PLUGIN_CHAT_LIST_ROW_VIEWS)),
     stt: pv_stt_of(m, granted),
     runtime: pv_runtime_of(e.manifest_json, granted, read.api_issues.get(e.id)),
+    connect: pv_connect_of(e.manifest_json, e.granted_caps, read.connect_api_issues.get(e.id)),
   }
   (row, summary, granted)
 }
@@ -438,7 +517,8 @@ pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer
   }
   let e = match found { Some(e) => e; None => return None }
   let (row, summary, granted) = pv_row_parts(read, e)
-  let (permissions, permissions_total) = pv_permissions_of(granted)
+  let manifest = match proto::parse_manifest(e.manifest_json) { Ok(m) => Some(m); Err(_) => None }
+  let (permissions, permissions_total) = pv_permissions_of(granted, manifest)
   let why = match read.states.get(id) { Some(s) => s.1; None => "" }
   let quarantine = match read.quarantines.get(id) {
     Some(q) => Some(cb::TypedPluginQuarantine::{ reason: plugins_cut(q.0, PLUGIN_REASON_BYTES), trap_count: q.1, at_ms: q.2 })
@@ -456,6 +536,7 @@ pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer
     chat_list_views: row.chat_list_views,
     stt: row.stt,
     runtime: row.runtime,
+    connect: row.connect,
     station,
     epoch: read.registry.epoch,
     locked: viewer.locked,

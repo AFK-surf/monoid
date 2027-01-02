@@ -290,3 +290,20 @@ test "deleted chats owed: chats deleted together are told together, one request 
   debug_assert(cot_look(t) == "" && cot_left(t) == 0, "over")
   cot_end(t)
 }
+
+test "deleted chats owed: restores missing copy_deletions indexes on first owed_ask_on without reopen" (w : World) {
+  let t = cot_case(w, "cot-idx-recover")
+  t.c.backup = station_replica::read_backup_config(json_of("{}"))
+  debug_assert(t.db.exec("DROP INDEX copy_deletions_ws_station").is_ok(), "drop ws_station")
+  debug_assert(t.db.exec("DROP INDEX copy_deletions_tuple").is_ok(), "drop tuple")
+  let before = t.db.has_schemas([("table", "copy_deletions"), ("index", "copy_deletions_ws_station"), ("index", "copy_deletions_tuple")]).unwrap_or([])
+  debug_assert(before.length() == 3 && before[0] && !before[1] && !before[2], "indexes dropped before ask")
+  cot_delete(t, "chat:gone")
+  t.c.said(w, "r{\"key\":\"chat:gone\",\"ws\":\"\",\"threads\":[]}", t.now)
+  debug_assert(cot_look(t) == "bc", "both peers asked after index recovery")
+  let after = t.db.has_schemas([("table", "copy_deletions"), ("index", "copy_deletions_ws_station"), ("index", "copy_deletions_tuple")]).unwrap_or([])
+  debug_assert(after.length() == 3 && after[0] && after[1] && after[2], "both indexes recreated by owed_ask_on")
+  for peer in [COT_B, COT_C] { cot_answer(t, peer, Ok(COT_CLEAN)) }
+  debug_assert(cot_look(t) == "" && cot_left(t) == 0, "over")
+  cot_end(t)
+}

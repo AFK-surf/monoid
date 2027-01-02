@@ -1,0 +1,66 @@
+// A station's live search results (`stationSearch`, station-host `GET /search`).
+// Preserves omitted `groups` vs explicit `groups: null` vs empty `groups: []`, exact numeric tokens inside hits
+// (`read_exact_num_raw`), canonically sorted `null_keys`, and all unknown extension fields in `extra`.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedStationSearchView {
+  pub groups : Option[Rows[BusJson]]
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedStationSearchView {
+  fn write_json(self : TypedStationSearchView, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = cb_write_opt_rows_bj_nk(sb, f, "groups", self.groups, self.null_keys)
+    let _ = cb_write_extra_fields(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedStationSearchView {
+  fn read_json(r : json::Reader) -> Result[TypedStationSearchView, json::DecodeError] {
+    r.begin_object()?
+    let mut groups : Option[Rows[BusJson]] = None
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "groups" => if r.take_null() {
+          groups = None
+          cb_mark_null_sorted(null_keys, "groups")
+        } else {
+          groups = Some(json::at_key(Rows::read_json(r), "groups")?)
+          cb_clear_null(null_keys, "groups")
+        }
+        _ => cb_upsert_field_sorted(extra, k, json::at_key(BusJson::read_json(r), k)?)
+      }
+    }
+    Ok(TypedStationSearchView::{
+      groups,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+/// Check that all nested numbers inside `TypedStationSearchView` are finite.
+pub fn typed_station_search_valid(v : TypedStationSearchView) -> Bool {
+  if v.groups is Some(gs) {
+    for g in gs.items {
+      if !cb_bus_json_finite(g) {
+        return false
+      }
+    }
+  }
+  for f in v.extra.items {
+    if !cb_bus_json_finite(f.value) {
+      return false
+    }
+  }
+  true
+}

@@ -289,14 +289,14 @@ test "describe says the asking workspace's account summary alone, and the same s
   hsc_must(sched_of(HSC_WS) is Null,"no scheduling said at first: " + base_codec::json_stringify(a.described(HSC_WS)))
   // config.json's scheduling alone: said as it is, still no summary (never an empty one made up).
   a.inbox.set_host_scheduling(decoded("{\"labels\":{\"zone\":\"edge\"},\"egressGroup\":\"egress-east\"}"))
-  hsc_must(base_codec::json_stringify(sched_of(HSC_WS)) == "{\"labels\":{\"zone\":\"edge\"},\"egressGroup\":\"egress-east\"}","the station's own scheduling: " + base_codec::json_stringify(sched_of(HSC_WS)))
+  hsc_must(base_codec::json_stringify(sched_of(HSC_WS)) == "{\"labels\":{\"zone\":\"edge\"},\"egressGroup\":\"egress-east\",\"capabilities\":[\"affinity_hrw\"]}","the station's own scheduling: " + base_codec::json_stringify(sched_of(HSC_WS)))
   a.hub_tick(4000L,4000L)
   let _ = hp_drain_outbox(a)
   // The sessions actor says its accounts: one workspace has a bucket, the other none.
   let bucket = "{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":7}"
   let said = "{\"summaries\":{\"" + HSC_WS + "\":[" + bucket + "]},\"activeSessions\":3}"
   hsc_must(a.inbox.set_host_account_summary(said),"a new summary is a change")
-  hsc_must(base_codec::json_stringify(sched_of(HSC_WS)) == "{\"labels\":{\"zone\":\"edge\"},\"egressGroup\":\"egress-east\",\"accountSummary\":[" + bucket + "],\"activeSessions\":3}","the workspace's summary beside the station's scheduling: " + base_codec::json_stringify(sched_of(HSC_WS)))
+  hsc_must(base_codec::json_stringify(sched_of(HSC_WS)) == "{\"labels\":{\"zone\":\"edge\"},\"egressGroup\":\"egress-east\",\"accountSummary\":[" + bucket + "],\"activeSessions\":3,\"capabilities\":[\"affinity_hrw\"]}","the workspace's summary beside the station's scheduling: " + base_codec::json_stringify(sched_of(HSC_WS)))
   // The other workspace is said none of it: `[]`, never the first's bucket.
   hsc_must(base_codec::json_stringify(base_codec::json_get(sched_of(other_ws),"accountSummary").unwrap_or(base_codec::json_null())) == "[]","another workspace reads none of it: " + base_codec::json_stringify(sched_of(other_ws)))
   hsc_must(!base_codec::json_stringify(a.described(other_ws)).contains("maxConcurrent"),"nothing of one workspace's accounts in another's describe")
@@ -316,7 +316,7 @@ test "describe says the asking workspace's account summary alone, and the same s
   hsc_must(full.length() == 1 && base_codec::json_stringify(full[0]).contains("\"activeSessions\":8"),"8 of 8 told as it happens")
   // With no scheduling set in config.json, the summary alone is still said.
   a.inbox.set_host_scheduling(base_codec::json_null())
-  hsc_must(base_codec::json_stringify(sched_of(other_ws)) == "{\"accountSummary\":[]}","the summary with no scheduling set: " + base_codec::json_stringify(sched_of(other_ws)))
+  hsc_must(base_codec::json_stringify(sched_of(other_ws)) == "{\"accountSummary\":[],\"capabilities\":[\"affinity_hrw\"]}","the summary with no scheduling set: " + base_codec::json_stringify(sched_of(other_ws)))
 }
 
 test "a change of the description that leaves a workspace's describe as it was puts nothing on the hub, its load alone none; a welcome puts it again" (w : World) {
@@ -379,11 +379,11 @@ test "a describe put as the hub welcomed the station before its first sample is 
 
 test "config.json's scheduling never says a count describe makes itself: each is said once, as counted" {
   let inbox = PlaneInbox::new()
-  inbox.set_host_scheduling(decoded("{\"taskCpuSlots\":4,\"busyCpuSlots\":9,\"freeCpuSlots\":9,\"queuedTasks\":9,\"accountSummary\":[{}],\"activeSessions\":9,\"activeInWorkspace\":9,\"activeByRequesterHash\":{\"x\":9}}"))
+  inbox.set_host_scheduling(decoded("{\"taskCpuSlots\":4,\"busyCpuSlots\":9,\"freeCpuSlots\":9,\"queuedTasks\":9,\"accountSummary\":[{}],\"activeSessions\":9,\"activeInWorkspace\":9,\"activeByRequesterHash\":{\"x\":9},\"capabilities\":[\"fake\"]}"))
   let _ = inbox.set_host_task_slots(1,2)
   let _ = inbox.set_host_account_summary("{\"summaries\":{\"w1\":[]},\"activeSessions\":3,\"fairShare\":{\"w1\":{\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"k\":2}}}}")
   let said = base_codec::json_stringify(inbox.host_scheduling_in("w1"))
-  hsc_must(said == "{\"taskCpuSlots\":4,\"busyCpuSlots\":1,\"freeCpuSlots\":3,\"queuedTasks\":2,\"accountSummary\":[],\"activeSessions\":3,\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"k\":2}}","counted once: " + said)
+  hsc_must(said == "{\"taskCpuSlots\":4,\"busyCpuSlots\":1,\"freeCpuSlots\":3,\"queuedTasks\":2,\"accountSummary\":[],\"activeSessions\":3,\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"k\":2},\"capabilities\":[\"affinity_hrw\"]}","counted once: " + said)
 }
 
 test "a superseded scheduling policy put answer never cancels the newer policy's retry or marks it refused" (w : World) {

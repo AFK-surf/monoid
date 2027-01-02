@@ -228,12 +228,14 @@ fn cd_keys(cv : Option[core_bus::TypedConnect]) -> Array[String] {
   let weixin = kind == "weixin"
   // (a Telegram connect's bot, who is paired with it and its token, in place of an app; whatever 全员功能's switch says)
   let telegram = kind == "telegram"
+  // (a plugin connect's platform, bot identity and credential status, in place of a built-in app)
+  let plugin = kind == "plugin"
   let conn_state = match cv {
     Some(c) => match c.connection { Some(st) => st.state; Option::None => "" }
     Option::None => ""
   }
   let out : Array[String] = []
-  if !feishu && !comma && !group && !weixin && !telegram && conn_state == "no_tokens" {
+  if !feishu && !comma && !group && !weixin && !telegram && !plugin && conn_state == "no_tokens" {
     out.push("tokens")
   } else if cd_trouble(cv) != "" {
     out.push("trouble")
@@ -254,6 +256,10 @@ fn cd_keys(cv : Option[core_bus::TypedConnect]) -> Array[String] {
   } else if telegram {
     if cd_cv_flag(cv, fn(c) { c.telegram is Some(_) }) {
       out.push("telegram")
+    }
+  } else if plugin {
+    if cd_cv_flag(cv, fn(c) { c.plugin is Some(_) }) {
+      out.push("plugin")
     }
   } else if !comma {
     out.push("app")
@@ -297,6 +303,7 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
     "group" => cd_group_node(b, core, station, cv)
     "weixin" => cd_weixin_node(b, src, core, here, station, cv)
     "telegram" => cd_telegram_node(b, core, station, cv, fn() { match item() { Some(v) => v.telegram_pairing; Option::None => Option::None } }, fn() { match item() { Some(v) => v.telegram_pairing_qr; Option::None => Option::None } }, fn() { cd_view_flag(item(), fn(v) { v.offline == Some(true) }) })
+    "plugin" => cd_plugin_node(b, core, here, station, cv)
     "app" => slack_app_node(b, core, station, id, page_w, tips)
     _ => cd_sessions_node(b, core, station, item, tips)
   }
@@ -410,6 +417,7 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
   let group = c.kind == "group"
   let weixin = c.kind == "weixin"
   let telegram = c.kind == "telegram"
+  let plugin = c.kind == "plugin"
   let reconnecting = settings::is_doing(core, ["connect.reconnect"], on)
   let saving = settings::is_doing(core, ["connect.put"], on)
   let slack_url = match c.connection {
@@ -446,6 +454,16 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
     items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.weixin.rebind"), icon="key", fn() {
       new_connect_dialog(src, core, here, station, rebind_weixin=id)
     }),))
+  } else if plugin {
+    let can_replace = match c.plugin {
+      Some(info) => cd_plugin_can_replace(core, here, station, info)
+      Option::None => false
+    }
+    if can_replace {
+      items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.plugin.replace"), icon="key", fn() {
+        cd_plugin_secret_dialog(core, here, station, cv)
+      }),))
+    }
   } else if !comma && !telegram {
     items.push(Some(sf::menu_item_of(sf::t(if feishu { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
       if feishu {
@@ -455,7 +473,7 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
       }
     }),))
   }
-  if !feishu && !comma && !group && !weixin && !telegram && slack_url != "" {
+  if !feishu && !comma && !group && !weixin && !telegram && !plugin && slack_url != "" {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.openSlack"), icon="external", fn() { (core.open_link)(slack_url) })))
   }
   if feishu && console != "" {
@@ -625,7 +643,8 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           c.kind != "comma" &&
           c.kind != "group" &&
           c.kind != "weixin" &&
-          c.kind != "telegram"
+          c.kind != "telegram" &&
+          c.kind != "plugin"
         })
       }, fn(s) {
         s.pick(fn() { settings::manages(core, here()) == Some(true) }, fn(p, can_edit) {
@@ -805,6 +824,269 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
       model_triple_node(e, src, station, cd_auto_tier_of(id, tier, worker), held=held[i], saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }
+}
+
+///|
+/// Whether the viewer manages the workspace and the loaded plugin declares GA `v1.0` (or compatible `v1alpha2`), `verify`, and >= 1 credential field.
+fn cd_plugin_can_replace(core : settings::Core, here : settings::Here, station : String, info : core_bus::TypedPluginConnectInfo) -> Bool {
+  if settings::manages(core, here) != Some(true) {
+    return false
+  }
+  let (loaded, cc_opt) = cw_station_plugin_lookup(core, here.workspace, station, info.plugin_id)
+  if !loaded {
+    return false
+  }
+  match cc_opt {
+    Some(cc) => cc.supports_verify == Some(true) && cc.secrets.items.length() > 0
+    Option::None => false
+  }
+}
+
+///|
+/// A plugin connect's platform, bot identity and credentials (same card pattern as Feishu/Group/Telegram).
+fn cd_plugin_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[core_bus::TypedConnect]) -> Unit {
+  let info = fn() { match cv() { Some(c) => c.plugin; Option::None => Option::None } }
+  let bot = fn() { match info() { Some(p) => p.bot_name.unwrap_or(""); Option::None => "" } }
+  let has_secrets = fn() { match info() { Some(p) => p.has_secrets == Some(true); Option::None => false } }
+  let lookup = fn() {
+    match info() {
+      Some(p) => cw_station_plugin_lookup(core, here().workspace, station, p.plugin_id)
+      Option::None => (true, Option::None)
+    }
+  }
+  let can_replace = fn() {
+    match info() {
+      Some(p) => cd_plugin_can_replace(core, here(), station, p)
+      Option::None => false
+    }
+  }
+  let cred_known = fn() -> Option[String] {
+    if has_secrets() {
+      return Some(sf::t("web-pages.connect.plugin.credentialsSet"))
+    }
+    if !cw_plugins_allowed(here().workspace) {
+      // Backend `secretKeys` lists currently stored keys (empty `[]` after clearing credentials), not declared manifest keys.
+      if info() is Some(p) && p.secret_ref.unwrap_or("") != "" {
+        Some(sf::t("web-pages.connect.plugin.credentialsSet"))
+      } else {
+        Option::None
+      }
+    } else {
+      let (loaded, cc_opt) = lookup()
+      if !loaded {
+        Some(sf::t("common.reading"))
+      } else if cc_opt is Some(cc) && cc.secrets.items.length() == 0 {
+        Some(sf::t("web-pages.connect.plugin.noSecrets"))
+      } else if info() is Some(p) && p.secret_ref.unwrap_or("") != "" {
+        Some(sf::t("web-pages.connect.plugin.credentialsSet"))
+      } else {
+        Some(sf::t("web-pages.connect.plugin.credentialsMissing"))
+      }
+    }
+  }
+  sf::section_node(b, fn() { sf::t("web-pages.connect.plugin.section") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.plugin.platform") }, fn() { }, value=fn() { cd_cv_str(cv(), fn(c) { c.place_text }) }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+      g.show(fn() { bot() != "" }, fn(r) {
+        sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.bot") }, fn() { }, value=bot, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
+      g.show(fn() { can_replace() || cred_known() is Some(_) }, fn(gr) {
+        gr.pick(can_replace, fn(r, editable) {
+          if editable {
+            sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.credentials") }, fn() {
+              cd_plugin_secret_dialog(core, signals::untracked(here), station, signals::untracked(cv))
+            }, note=fn() { cred_known().unwrap_or("") }, value=fn() { sf::t("web-pages.connect.plugin.replace") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+          } else {
+            sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.credentials") }, fn() { }, note=fn() { cred_known().unwrap_or("") }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+          }
+        }, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
+    }, loc="src/sfpages/connect.pion@stillfail")
+  }, loc="src/sfpages/connect.pion@stillfail")
+}
+
+///|
+/// Declared credential field labels for a plugin connect (never invents fake fields when 0 are declared).
+/// Returns `(loaded, defs)`.
+fn cd_plugin_secret_fields(core : settings::Core, here : settings::Here, station : String, info : core_bus::TypedPluginConnectInfo) -> (Bool, Array[(String, String)]) {
+  let (loaded, cc_opt) = cw_station_plugin_lookup(core, here.workspace, station, info.plugin_id)
+  match cc_opt {
+    Some(cc) =>
+    return (loaded, collections::arr_map(cc.secrets.items.to_array(), fn(s) { (s.key, if s.label != "" { s.label } else { s.key }) }))
+    Option::None => ()
+  }
+  if !loaded {
+    return (false, [])
+  }
+  match info.secret_keys {
+    Some(ks) if ks.items.length() > 0 =>
+    (true, collections::arr_map(ks.items.to_array(), fn(k) { (k, k) }))
+    _ => (true, [])
+  }
+}
+
+///|
+/// Replace credentials for a `kind: "plugin"` connect: omits `config` so station inherits runtime config,
+/// verifies via `POST /connects/plugin/verify`, checks `botId` mismatch, cancels in-flight verifies on close/edit,
+/// preserves raw whitespace, and updates `botName`/`botId` on `PUT /connects/:id`.
+fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[core_bus::TypedConnect]) -> Unit {
+  guard cv is Some(c) && c.plugin is Some(info) && cw_plugins_allowed(here.workspace) else { return }
+  let id = c.id
+  let plugin_id = info.plugin_id
+  let old_bot_id = info.bot_id.unwrap_or("")
+  let (loaded, defs) = cd_plugin_secret_fields(core, here, station, info)
+  let fields : Array[(String, String, ui::Field)] = collections::arr_map(defs, fn(d) { (d.0, d.1, ui::Field::new()) })
+  let error : signals::Signal[String] = signals::signal("")
+  let verifying : signals::Signal[Bool] = signals::signal(false)
+  let req_seq : signals::Ref[Int] = signals::ref_new(0)
+  let closed : signals::Ref[Bool] = signals::ref_new(false)
+  let clear_fields = fn() {
+    for x in fields {
+      x.2.set("")
+    }
+  }
+  let cancel = fn() {
+    closed.v = true
+    req_seq.v += 1
+    verifying.set(false)
+    clear_fields()
+  }
+  let all_filled = fn() {
+    if !loaded || fields.length() == 0 { return false }
+    for x in fields {
+      if utf16::trim(x.2.text(), chars=" \t\n") == "" { return false }
+    }
+    true
+  }
+  let secret_values = fn() {
+    let out : Array[String] = []
+    for x in fields {
+      let sval = x.2.text()
+      if sval != "" { out.push(sval) }
+    }
+    out
+  }
+  let secrets_json = fn() {
+    let pairs : Array[(String, codec::Json)] = []
+    for x in fields {
+      let sval = x.2.text()
+      if sval != "" { pairs.push((x.0, settings::str(sval))) }
+    }
+    settings::obj(pairs)
+  }
+  open_dialog_nodes(sf::t("web-pages.connect.plugin.replace"), description=sf::t("web-pages.connect.plugin.replaceLead"), on_gone=cancel, fn(v, shut) {
+    v.reacts(at_start=true, fn() { cw_plugins_allowed(here.workspace) }, fn(on) {
+      if !on && !closed.v {
+        cancel()
+        shut()
+      }
+    })
+    if !loaded {
+      sf::wait_line_node(v, fn() { sf::t("common.reading") }, loc="src/sfpages/connect.pion@stillfail") |> ignore
+      return
+    }
+    if fields.length() == 0 {
+      sf::words_node(v, fn() { sf::t("web-pages.connect.plugin.noSecrets") }, fn() { sf::card_muted }, loc="src/sfpages/connect.pion@stillfail") |> ignore
+      return
+    }
+    for i in 0..<fields.length() {
+      let (_, label, fld) = fields[i]
+      let is_last = i == fields.length() - 1
+      sf::field_node(v, fn() { label }, error=fn() { if is_last { error.get() } else { "" } }, fn(m) {
+        sf::input_node(m, fld, secret=true, label=label) |> ignore
+      }, loc="src/sfpages/connect.pion@stillfail")
+      v.reacts(at_start=false, fn() { fld.text() }, fn(_) {
+        req_seq.v += 1
+        verifying.set(false)
+        error.set("")
+      })
+    }
+  }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("common.cancel") }, fn() {
+      cancel()
+      shut()
+    }, tone=.Ghost, loc="src/sfpages/connect.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("web-pages.connect.plugin.verifySave") }, fn() {
+      if verifying.untracked() || closed.v { return }
+      if !cw_plugins_allowed(here.workspace) {
+        cancel()
+        shut()
+        return
+      }
+      error.set("")
+      verifying.set(true)
+      req_seq.v += 1
+      let my_seq = req_seq.v
+      let secs = secrets_json()
+      let vals = secret_values()
+      // Omit `config` so station inherits the existing connect's runtime config (plugin_connects_out.pion).
+      (core.call)("connect.pluginVerify", settings::obj([
+        ("station", settings::str(station)),
+        ("pluginId", settings::str(plugin_id)),
+        ("connectId", settings::str(id)),
+        ("secrets", secs),
+      ]), fn(vr) {
+        if closed.v || req_seq.v != my_seq {
+          return
+        }
+        if !cw_plugins_allowed(here.workspace) {
+          cancel()
+          shut()
+          return
+        }
+        match vr {
+          Err(e) => {
+            verifying.set(false)
+            error.set(nc_plugin_clean_error_values(settings::error_text(e), vals))
+          }
+          Ok(res) =>
+          if !settings::flag(Some(res), "ok") {
+            verifying.set(false)
+            let detail = nc_plugin_clean_error_values(settings::text(Some(res), "detail"), vals)
+            error.set(if detail != "" { detail } else { sf::t("web-pages.connect.plugin.verifyFailed") })
+          } else {
+            let v_bot_id = utf16::trim(settings::text(Some(res), "botId"), chars=" \t\n")
+            let v_bot_name = utf16::trim(settings::text(Some(res), "botName"), chars=" \t\n")
+            if old_bot_id != "" && v_bot_id != "" && v_bot_id != old_bot_id {
+              verifying.set(false)
+              error.set(sf::t("web-pages.connect.plugin.botMismatch"))
+              return
+            }
+            if !cw_plugins_allowed(here.workspace) {
+              cancel()
+              shut()
+              return
+            }
+            let p_fields : Array[(String, codec::Json)] = [
+              ("pluginId", settings::str(plugin_id)),
+              ("secrets", secs),
+            ]
+            if v_bot_id != "" { p_fields.push(("botId", settings::str(v_bot_id))) }
+            if v_bot_name != "" { p_fields.push(("botName", settings::str(v_bot_name))) }
+            (core.call)("connect.put", settings::obj([
+              ("station", settings::str(station)),
+              ("id", settings::str(id)),
+              ("input", settings::obj([("plugin", settings::obj(p_fields))])),
+            ]), fn(pr) {
+              if closed.v || req_seq.v != my_seq {
+                return
+              }
+              verifying.set(false)
+              match pr {
+                Ok(_) => {
+                  clear_fields()
+                  (core.say)(sf::t("web-pages.connect.plugin.saved"))
+                  shut()
+                }
+                Err(e) => error.set(nc_plugin_clean_error_values(settings::error_text(e), vals))
+              }
+            })
+          }
+        }
+      })
+    }, tone=.Primary, busy=fn() { verifying.get() || settings::is_doing(core, ["connect.pluginVerify", "connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { !all_filled() || !cw_plugins_allowed(here.workspace) }, in_turn=fn() { [sf::t("web-pages.connect.plugin.verifySave")] }, loc="src/sfpages/connect.pion@stillfail")
+    |> ignore
+  })
 }
 
 ///|
@@ -1537,6 +1819,7 @@ fn cd_kind_key(key : String, cv : Option[core_bus::TypedConnect]) -> String {
     "group" => key + ".group"
     "weixin" => key + ".weixin"
     "telegram" => key + ".telegram"
+    "plugin" => key + ".plugin"
     _ => key
   }
 }
@@ -1793,14 +2076,19 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
 /// read; 保存 once it is another, closing as it goes.
 fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[core_bus::TypedConnect]) -> Unit {
   let id = cd_cv_str(cv, fn(c) { c.id })
-  let people = fn() { settings::items(settings::workspace_view(core, here).value, "members") }
+  let people = fn() -> Array[core_bus::BusJson] {
+    match settings::workspace_typed_of(core, here) {
+      Some(w) => match w.members { Some(ms) => ms.items.to_array(); None => [] }
+      None => []
+    }
+  }
   let current = match cv { Some(c) => match c.created_by { Some(o) => o.id; Option::None => "" }; Option::None => "" }
   let first = people()
   let owner : signals::Signal[String] = signals::signal(if current != "" {
     current
   } else {
     match collections::arr_get(first, 0) {
-      Some(p) => settings::text(Some(p), "email")
+      Some(p) => core_bus::bus_obj_str(p, "email")
       Option::None => ""
     }
   })
@@ -1819,9 +2107,9 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
         sf::field_node(p, fn() { sf::t("web-pages.connect.ownerLabel") }, fn(f) {
           sf::select_node(f, fn() { owner.get() }, fn() {
             collections::arr_map(people(), fn(m) {
-              let pv = Some(m)
-              let mail = settings::text(pv, "email")
-              (mail, if settings::text(pv, "name") != "" { sf::t("web-pages.connect.person", args=[("name", settings::text(pv, "name")), ("email", mail)]) } else { mail })
+              let mail = core_bus::bus_obj_str(m, "email")
+              let name = core_bus::bus_obj_str(m, "name")
+              (mail, if name != "" { sf::t("web-pages.connect.person", args=[("name", name), ("email", mail)]) } else { mail })
             })
           }, fn(s) { owner.set(s) }, label=fn() { sf::t("web-pages.connect.ownerLabel") }, loc="src/sfpages/connect.pion@stillfail")
         }, loc="src/sfpages/connect.pion@stillfail")
@@ -1836,9 +2124,9 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       let to_val = to()
       let want = utf16::to_lower(to_val)
-      let chosen = collections::arr_iter(people()).find_first(fn(p) { utf16::to_lower(settings::text(Some(p), "email")) == want })
+      let chosen = collections::arr_iter(people()).find_first(fn(p) { utf16::to_lower(core_bus::bus_obj_str(p, "email")) == want })
       let name = match chosen {
-        Some(p) if settings::text(Some(p), "name") != "" => settings::text(Some(p), "name")
+        Some(p) if core_bus::bus_obj_str(p, "name") != "" => core_bus::bus_obj_str(p, "name")
         _ => to_val
       }
       cd_put(core, station, id, "owner", settings::obj([("owner", settings::obj([("id", settings::str(to_val)), ("name", settings::str(name))]))]), done=sf::t("web-pages.connect.ownerChanged"))

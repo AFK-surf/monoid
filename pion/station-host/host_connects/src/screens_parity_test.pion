@@ -77,6 +77,8 @@ fn sp_make_frames(chunks : Array[Bytes], options : DesktopVideoOptions) -> Deskt
     made: ScreenMade::new("test"),
     lasting: None,
     unreleased: [],
+    fence_ok: false,
+    fences: 0,
   }
 }
 
@@ -260,6 +262,8 @@ test "parity(screens): DesktopFrames joins split pipe reads and rejects oversize
     made: ScreenMade::new("test"),
     lasting: None,
     unreleased: [],
+    fence_ok: false,
+    fences: 0,
   }
   match df9.video(true, false) {
     Ok(Some(v9)) => debug_assert(v9.payload.to_bytes().length() == 9 && !df9.asked && reqs == 1, "9-byte frame completed request and cleared asked")

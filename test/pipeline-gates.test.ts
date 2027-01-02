@@ -2208,12 +2208,14 @@ test("pion-station-main: station-host-sessions, station-host-upkeep, and station
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re) + count(connects, re), 1, `${name} runs in exactly one of the three jobs`);
   }
-  const upkeepGuard = /pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
-  assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
-  assert.equal(count(connects, upkeepGuard), 0, "host_upkeep reach guard is not station-host-connects'");
-  assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
-  const guardAt = upkeep.search(upkeepGuard);
-  assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
+  const stationHost = jobBlock(stationMain, "station-host");
+  const staticGuards = /pionc test --json --timings --package host_static_guards pion\/station-host\b/;
+  assert.equal(count(sessions, staticGuards), 0, "host_static_guards is not station-host-sessions'");
+  assert.equal(count(upkeep, staticGuards), 0, "host_static_guards is not station-host-upkeep'");
+  assert.equal(count(connects, staticGuards), 0, "host_static_guards is not station-host-connects'");
+  assert.equal(count(stationHost, staticGuards), 1, "host_static_guards runs once in station-host");
+  const guardLine = stationHost.split("\n").find((l) => staticGuards.test(l))!;
+  assert.doesNotMatch(guardLine, /--filter|--affected-from|reach_args/, "host_static_guards runs unfiltered outside incremental reach");
   for (const flag of ["--core-part-a", "--core-part-b --without-feishu-r2-profile", "--feishu-wsr", "--r2-parity", "--account-profile", "--linux-desktop-media-portal", "--linux-desktop-media-rest", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-skills", "--wave7b"]) {
     assert.equal(count(connects, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-connects`);
   }
@@ -5295,18 +5297,28 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
   try {
     writeFileSync(join(dir, "curl"), '#!/bin/sh\nfor to in "$@"; do [ "$last" != -o ] || out="$to"; last="$to"; done\necho "ASKED $to"\necho x > "$out"\n', { mode: 0o755 });
     writeFileSync(join(dir, "sha256sum"), '#!/bin/sh\necho "0000  $1"\n', { mode: 0o755 });
+    writeFileSync(join(dir, "cc"), '#!/bin/sh\nout=""\nfor a in "$@"; do [ "$prev" != -o ] || out="$a"; prev="$a"; done\n[ -z "$out" ] || : > "$out"\nexit 0\n', { mode: 0o755 });
     for (const [machine, sum] of [
       ["x86_64", "6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"],
       ["aarch64", "16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6"],
       ["riscv64", ""],
     ] as const) {
+      const envFile = join(dir, `github-env-${machine}`);
+      writeFileSync(envFile, "");
       const r = spawnSync("bash", [".github/actions/linux-linker/setup-linux-linker.sh"], { encoding: "utf8",
-        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, RUNNER_OS: "Linux", LINK_ARCH: machine } });
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, RUNNER_OS: "Linux", LINK_ARCH: machine, GITHUB_ENV: envFile } });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual([...r.stdout.matchAll(/^ASKED (.+)$/gm)].map((m) => m[1]),
         sum ? [`https://github.com/rui314/mold/releases/download/v2.42.1/mold-2.42.1-${machine}-linux.tar.gz`] : [], machine);
       assert.equal(r.stdout.includes(`SHA-256 mismatch (got 0000, expected ${sum})`), sum !== "", r.stdout);
       assert.ok(!existsSync(join(dir, ".cache/pion-linux-linker/mold-v2.42.1/bin")), machine);
+      const envOut = readFileSync(envFile, "utf8");
+      if (machine === "x86_64") {
+        assert.equal(envOut, "", "x86_64 must not export CC so Pion v0.4.8 built-in elf_link_x64 stays active");
+        assert.match(r.stdout, /Skipping CC export on x86_64/);
+      } else {
+        assert.equal(envOut, `CC=${dir}/cc-fast\n`, `${machine} must keep exporting CC=cc-fast`);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

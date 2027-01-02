@@ -94,7 +94,7 @@ fn rig_rename_node(a : view::View, core : settings::Core, here : () -> settings:
 ///|
 /// Whether the viewer is one of the workspace's owners or admins.
 fn rig_manager(core : settings::Core, here : settings::Here) -> Bool {
-  let role = settings::text(settings::workspace_view(core, here).value, "role")
+  let role = settings::ws_role(settings::workspace_typed_of(core, here))
   role == "owner" || role == "admin"
 }
 

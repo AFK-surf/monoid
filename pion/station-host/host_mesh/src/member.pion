@@ -376,18 +376,14 @@ pub fn PlaneInbox::members(self : PlaneInbox, queue : MemberQueue, wake : Int64)
   self.input.send(move message)
 }
 
-// Installs the sessions actor's member queue on the Plane thread, drains any startup-held asks
-// in FIFO order, and announces readiness once so callers synchronize on the real handoff.
-fn Plane::install_members(self : Plane, queue : MemberQueue, wake : Int64, now_ms : Int64 = -1L, wall_ms : Int64 = -1L) -> Unit {
+// Installs the sessions actor's member queue on the Plane thread and announces readiness once so callers synchronize
+// on the real handoff.
+fn Plane::install_members(self : Plane, queue : MemberQueue, wake : Int64) -> Unit {
   let was_none = self.members.sink is None
   let refused = self.members.refused.copy()
   self.members.refused.clear()
   if refused.length() > 0 { queue.refused.with_lock(fn(kept) { for r in refused { kept.push(r) } }) }
   self.members.sink = Some((queue, wake))
-  self.members.sink_installed = true
-  let eff_now = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
-  let held_drained = self.drain_held_member_asks(queue, wake, eff_now)
-  self.members.held_drained_total += held_drained
   if was_none {
     self.said.push("mesh member door serving")
   }
@@ -460,11 +456,6 @@ struct Members {
   reverse_reqs : Channel[ReverseBiReq]
   reverse_pending : Map[Int64,ReverseBiReq]
   mut sink : Option[(MemberQueue,Int64)]
-  mut sink_installed : Bool
-  mut startup_hold_ms : Int64
-  mut startup_holds : Array[HeldMemberAsk]
-  mut startup_hold_bytes : Int
-  mut held_drained_total : Int
   mut startup_start_mono_ms : Int64
   mut startup_handover : Bool
   mut serving_reported : Bool
@@ -506,7 +497,7 @@ struct Members {
   mut behind_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),phone_beats:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,sink_installed:false,startup_hold_ms:0L,startup_holds:[],startup_hold_bytes:0,held_drained_total:0,startup_start_mono_ms:-1L,startup_handover:false,serving_reported:false,serving_on_trace:None,on_serving:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0,behind_warn_at:-1L,behind_suppressed:0} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),phone_beats:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,startup_start_mono_ms:-1L,startup_handover:false,serving_reported:false,serving_on_trace:None,on_serving:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0,behind_warn_at:-1L,behind_suppressed:0} }
 
 fn Plane::warn_stream_behind(self : Plane, via : String, queued : Int, limit : Int, now_ms : Int64 = -1L) -> Unit {
   let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
@@ -893,7 +884,6 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   } else {
     self.log_connection_ended(door.device,reason,cause,lasted_since(came_ms))
   }
-  self.drop_held_for_conn(door.conn)
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
       let asked = self.members.asked[token]

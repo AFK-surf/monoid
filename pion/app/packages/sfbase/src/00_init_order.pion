@@ -2264,9 +2264,6 @@ pub let relaying : Relaying = Relaying::{
 // origin: relay.mbt:193:1:31:43
 let relay_opened : signals::Ref[Int] = signals::ref_new(0)
 
-// origin: remote_tabs.mbt:61:1:72:72
-let remote_tabs_local : sf::LiveMap[String, (Array[String], String)] = sf::LiveMap::new()
-
 // origin: rows.mbt:134:1:67:120
 let chats_asked_kept : collections::OrderedMap[String, (collections::OrderedMap[String, codec::Json], String)] = collections::ordered_map_new()
 
@@ -6020,12 +6017,6 @@ let folder_sort_gen : signals::Ref[Int] = signals::ref_new(0)
 // monoid-process-global: the generations of list_compact_said
 let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
 
-// monoid-process-global: active chat/chats scroll containers tracked for touch fling deferral across windows
-let tracked_scroll_glides : collections::OrderedMap[Int, view::Scroll] = collections::ordered_map_new()
-
-// monoid-process-global: monotonic token counter for tracked_scroll_glides
-let tracked_scroll_glide_next : signals::Ref[Int] = signals::ref_new(0)
-
 // (settings' own readers of a station and its sign-ins)
 let init_station_reads : Unit = {
   settings::station_view_read.v = station_view_of
@@ -6036,6 +6027,11 @@ let init_station_reads : Unit = {
   settings::pending_logins_read.v = station_part_logins_of
   settings::workspaces_view_read.v = workspaces_view_of
   settings::stations_view_read.v = stations_view_of
+  settings::screens_view_read.v = screens_view_of
+  settings::screens_typed_only.v = screens_typed_only
+  settings::machine_logins_view_read.v = machine_logins_view_of
+  settings::memory_view_read.v = memory_view_of
+  settings::workspace_view_read.v = workspace_view_of
   settings::joinable_view_read.v = joinable_view_of
   settings::terminals_view_read.v = terminals_view
   settings::terminals_typed_only.v = terminals_typed_only

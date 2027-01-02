@@ -47,20 +47,42 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::Edit(channel, message_id, text, thread_id, reply) => {
       let _ = reply.send(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
     }
+    InboxItem::EditOwned(channel, message_id, text, thread_id, slot) => {
+      if slot.begin() {
+        slot.deliver(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
+      }
+    }
     InboxItem::Delete(channel, message_id, thread_id, reply) => {
       let _ = reply.send(self.delete(channel, message_id, thread_id=thread_id, bg=bg))
+    }
+    InboxItem::DeleteOwned(channel, message_id, thread_id, slot) => {
+      if slot.begin() {
+        slot.deliver(self.delete(channel, message_id, thread_id=thread_id, bg=bg))
+      }
     }
     InboxItem::Typing(req, reply) => {
       let _ = reply.send(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))
     }
+    InboxItem::TypingOwned(req, slot) => {
+      if slot.begin() {
+        slot.deliver(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))
+      }
+    }
     InboxItem::CardV2(req, reply) => {
       let _ = reply.send(self.card_v2(req, bg=bg))
+    }
+    InboxItem::CardV2Owned(req, slot) => {
+      if slot.begin() {
+        slot.deliver(self.card_v2(req, bg=bg))
+      }
     }
     InboxItem::MediaDownload(file_json, max_bytes, reply) => {
       let _ = reply.send(self.media_download(file_json, max_bytes, bg=bg))
     }
     InboxItem::MediaDownloadOwned(file_json, max_bytes, slot) => {
-      slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
+      if slot.begin() {
+        slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
+      }
     }
     InboxItem::AsyncDone(gen, state, results_json, added_given, count, rpc_id, media_dir, staged_handles, job_given, check_ids) =>
     self.handle_async_done(gen, state, results_json, added_given, count, bg, rpc_id=rpc_id, media_dir=media_dir, staged_handles=staged_handles, job_given=job_given, check_ids=check_ids)
@@ -115,7 +137,7 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
   }
   // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
   // driver is started for it)
-  while !host_runtime::cancelled(stop) && !self.quarantined {
+  while !host_runtime::cancelled(stop) && !self.quarantined && !inbox.is_closed() {
     if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
       self.quarantine()
       break
@@ -130,30 +152,38 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
       // timer: a connect plugin's own timer, or its reconnect's backoff (a deadline: the inbox wakes it for the rest)
       let _ = inbox.wake.wait_timeout(wait)
     }
-    if host_runtime::cancelled(stop) {
+    if host_runtime::cancelled(stop) || inbox.is_closed() {
       break
     }
     for it in inbox.waiting() {
-      // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
-      if host_runtime::cancelled(stop) {
+      // (nothing more taken once stopped or closed: a post left is answered as not taken as the inbox closes)
+      if host_runtime::cancelled(stop) || inbox.is_closed() {
         reply_inbox_stopped(it)
         continue
       }
       self.take_with_bg(it, bg)
     }
-    if host_runtime::cancelled(stop) || self.quarantined {
+    if host_runtime::cancelled(stop) || self.quarantined || inbox.is_closed() {
       break
     }
     self.fire_due_with_bg(stop, bg)
   }
 }
 
-/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `true`), that may run here now,
-/// each with `(id, run_sha, signals_alone, requires_explicit)` where `run_sha` hashes module, manifest and grants (one
-/// granted otherwise since is started anew) and `requires_explicit` is true for `connect v1alpha2`/`v1.0` plugins
-/// (explicit `config.json` `kind: "plugin"` entries only, never workspace singletons), from one reckoning, no module read.
-pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool, Bool)] {
-  let out : Array[(String, String, Bool, Bool)] = []
+/// A runnable connect or signal-provider plugin entry returned by `PluginTools::connect_plugins`.
+pub struct ConnectPluginEntry {
+  pub id : String
+  pub run_sha : String
+  pub signals_alone : Bool
+  pub requires_explicit : Bool
+}
+
+/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `signals_alone`), that may run
+/// here now, where `run_sha` hashes module, manifest and grants (one granted otherwise since is started anew) and
+/// `requires_explicit` is true for `connect v1alpha2`/`v1.0` plugins (explicit `config.json` `kind: "plugin"` entries
+/// only, never workspace singletons), from one reckoning, no module read.
+pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[ConnectPluginEntry] {
+  let out : Array[ConnectPluginEntry] = []
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
     Err(_) => return out
@@ -163,7 +193,12 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
       // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
       Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => {
         let sig = signals_alone(m)
-        out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), sig, !sig && proto::connect_v2(m)))
+        out.push(ConnectPluginEntry::{
+          id: e.id,
+          run_sha: reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps),
+          signals_alone: sig,
+          requires_explicit: !sig && proto::connect_v2(m),
+        })
       }
       _ => ()
     }

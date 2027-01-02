@@ -5,7 +5,7 @@
 // /v1/feedback/fixed), for its agent to tell the person who reported it.
 import { clock, etagMatches, normalizeEtag, readText, reply } from "./auth";
 import { betaOrigin, header } from "./compat";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 import { reachedAt, reachedOrigin } from "./guests";
 import { sharedRelease } from "./install.ts";
 export { reachedAt };
@@ -63,7 +63,7 @@ const logged: Failed = (file, error) => console.error(`changelog ${file} unavail
 const DEFAULT_CACHE_SECONDS = 300;
 
 /** In-memory cache TTL in seconds for changelog and release feeds; unset or invalid falls back to 300, "0" disables caching. */
-export function changelogCacheSeconds(env?: Pick<Env, "CHANGELOG_CACHE_SECONDS">): number {
+export function changelogCacheSeconds(env?: Pick<EnvBase, "CHANGELOG_CACHE_SECONDS">): number {
   const raw = env?.CHANGELOG_CACHE_SECONDS?.trim();
   if (!raw || !/^\d+$/.test(raw)) return DEFAULT_CACHE_SECONDS;
   const seconds = Number(raw);
@@ -91,7 +91,13 @@ export function responseEntries(entries: ChangelogEntry[]): ChangelogEntry[] {
 export const POP_CACHE_MAX_SECONDS = 86_400;
 
 /** Where a GET /v1/changelog answer came from, noted on its span (index.ts `takeNotes`). */
-type Source = "edge" | "pop" | "do_304" | "do_body" | "do_fallback" | "direct";
+export type ChangelogSource = "edge" | "pop" | "do_304" | "do_body" | "do_fallback" | "direct";
+
+/** What serving the changelog reads of the Env. */
+export type ChangelogEnv = Pick<EnvBase, "BETA_ORIGIN" | "CHANGELOG_CACHE_SECONDS" | "RELEASES" | "RELEASES_UPSTREAM" | "SERVICE_STATUS">;
+
+/** `onServed`: each answer as it goes, with where it came from and its channel; what it returns is answered instead. */
+export type ChangelogHooks = { onServed?(response: Response, info: { source: ChangelogSource; channel: Channel }): Response };
 
 const CHANGELOG_HEADERS = {
   "content-type": "application/json",
@@ -271,7 +277,7 @@ export function out(entry: { version: number; parts: Part[] }, have: Released): 
   return entry.parts.every((part) => part === "cloud" || (have[part] ?? 0) >= entry.version);
 }
 
-const channelOf = (request: Request, env: Env): Channel => (new URL(request.url).origin === betaOrigin(env) || header(request, "channel") === "beta" ? "beta" : "stable");
+const channelOf = (request: Request, env: ChangelogEnv): Channel => (new URL(request.url).origin === betaOrigin(env) || header(request, "channel") === "beta" ? "beta" : "stable");
 
 /**
  * GET /v1/changelog: { entries, released } on the channel of the host (or x-stillfail-channel), the newest
@@ -279,10 +285,10 @@ const channelOf = (request: Request, env: Env): Channel => (new URL(request.url)
  * keeps what a 200 says in place of what it has (client/core-ts/src/changelog.ts). With `ctx`, what this place keeps
  * is put after the answer (`waitUntil`), not before it.
  */
-export async function serveChangelog(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
+export async function serveChangelog(request: Request, env: ChangelogEnv, ctx?: Pick<ExecutionContext, "waitUntil">, hooks: ChangelogHooks = {}): Promise<Response> {
   const ttl = changelogCacheSeconds(env);
   const channel = channelOf(request, env);
-  const from = (_source: Source, response: Response) => response;
+  const from = (source: ChangelogSource, response: Response) => (hooks.onServed ? hooks.onServed(response, { source, channel }) : response);
   const clientIfNoneMatch = request.headers.get("if-none-match");
   const notModifiedHeaders = (etag: string) => ({
     "cache-control": CHANGELOG_HEADERS["cache-control"],

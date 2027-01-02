@@ -11,10 +11,11 @@ import "view"
 // their views run only then, and never on a browser, whose core has none and signs nobody in to a service.
 
 ///|
-/// A built-in plugin with a page: its id, its view, its icon, and the words of its name and summary.
+/// A built-in plugin with a page: its id, its view, its slot (`main_page` or `chat_list`), its icon, and the words of its name and summary.
 struct BuiltinView {
   id : String
   view : String
+  slot : String
   icon : String
   name : String
   summary : String
@@ -22,7 +23,10 @@ struct BuiltinView {
 
 ///|
 fn builtin_views() -> Array[BuiltinView] {
-  [BuiltinView::{ id: "monoid.github-pr", view: "pulls", icon: "pull-request", name: "web-pages.plugins.githubPr.name", summary: "web-pages.plugins.githubPr.summary" }]
+  [
+    BuiltinView::{ id: "monoid.github-pr", view: "pulls", slot: "main_page", icon: "pull-request", name: "web-pages.plugins.githubPr.name", summary: "web-pages.plugins.githubPr.summary" },
+    BuiltinView::{ id: "monoid.team-views", view: "team_board", slot: "chat_list", icon: "users", name: "web-pages.plugins.teamViews.name", summary: "web-pages.plugins.teamViews.summary" },
+  ]
 }
 
 ///|
@@ -37,7 +41,7 @@ fn builtin_view_route(plugin : String) -> Bool {
 ///|
 /// Whether they are offered in workspace `ws`.
 fn builtin_views_offered(ws : String) -> Bool {
-  ui::platform() != 4 && ws != "" && sfbase::plugins_on(ws) && sfbase::workspace_feature_allowed(ws, "plugins")
+  sfbase::builtin_views_available(ws)
 }
 
 ///|
@@ -47,10 +51,17 @@ fn builtin_views_not_here(station : String) -> Bool {
 }
 
 ///|
-/// Their rows on the plugins' page: a press opens the plugin's page at once.
+/// Their rows on the plugins' page: a press opens the plugin's page at once (`chat_list` views open full-width).
 fn builtin_view_rows(g : view::View, core : settings::Core) -> Unit {
   for b in builtin_views() {
-    sf::row_box_node(g, fn() { sf::t(b.name) }, press=fn() { (core.push)(.WorkspacePluginView(sfbase::plugin_route(sfbase::speech_builtin_station, b.id), b.view)) }, fn(r) {
+    let open = fn() {
+      if b.slot == "chat_list" {
+        sfbase::go_place("plugin:" + sfbase::speech_builtin_station + "/" + b.id + "/" + b.view) |> ignore
+      } else {
+        (core.push)(.WorkspacePluginView(sfbase::plugin_route(sfbase::speech_builtin_station, b.id), b.view))
+      }
+    }
+    sf::row_box_node(g, fn() { sf::t(b.name) }, press=open, fn(r) {
       r.icon(b.icon)
       r.title()
       r.note(fn() { sf::t(b.summary) })

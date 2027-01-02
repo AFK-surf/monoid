@@ -906,7 +906,7 @@ test "accounts read again from the batch bar, the window made narrow or wide on 
 }
 
 ///|
-test "a station's labels, read, read again after that failed, then saved: a ring at the row pressed, in 重试, in 保存, each for its own; a save that fails leaves them as typed, nothing asked anew" {
+test "a station's header label picker opens at once, pre-reads in the background, shows spinner while saving, and stays open on failure" {
   sf::set_words(sfbase::fill)
   let core = aw_held(["scheduling.station", "scheduling.setStation"])
   let answered = fn(s : sfbase::Source) {
@@ -919,40 +919,30 @@ test "a station's labels, read, read again after that failed, then saved: a ring
     } }
   }
   let t = aw_open(core, .Station("ws1/st1"), "settings", ready=fn() { settings::station_parts.put("ws1/st1", "settings") }, over=answered)
-  let (title, retry, save) = (sf::t("web-pages.labels.title"), sf::t("common.retry"), sf::t("common.save"))
-  let row = fn() { occ_row(t, title).2 }
+  let (add_tag, apply_one) = (sf::t("web-pages.labels.addTag"), sf::t("web-pages.labels.apply", args=[("n", "1")]))
   let there = fn(label : String) { collections::opt_map(t.query(.Button, label=label), fn(_) { occ_key(t, label).1 }) }
-  if row() || there(retry) is Some(_) { panic("at rest, at work") }
-  occ_open(t, title)
-  if core.asked.length() != 1 || !row() || there(retry) is Some(_) || there(save) is Some(_) { panic("pressed: read \{core.asked.length()} times, no ring at its row, or something under it already") }
-  (core.answers[0])(true)
+  t.click(.Button, label=add_tag)
   t.run_for(ui::move_most_ms)
-  if row() || there(retry) != Some(false) { panic("not read: its row still at work, or no \{retry} at rest") }
-  t.click(.Button, label=retry)
+  if core.asked.length() != 1 || core.asked[0].0 != "scheduling.station" { panic("pre-read asked " + core.asked.length().to_string()) }
+  (core.answers[0])(false)
   t.run_for(ui::move_most_ms)
-  if core.asked.length() != 2 || row() || there(retry) != Some(true) { panic("read again: asked \{core.asked.length()} times, or not \{retry} alone at work") }
+  t.click(.Button, label="gpu")
+  t.run_for(ui::move_most_ms)
+  if there(apply_one) != Some(false) { panic("apply button not ready") }
+  t.click(.Button, label=apply_one)
+  t.run_for(ui::move_most_ms)
+  if core.asked.length() != 2 || there(apply_one) != Some(true) { panic("apply busy missing: asked " + core.asked.length().to_string()) }
   (core.answers[1])(false)
   t.run_for(ui::move_most_ms)
-  if row() || there(retry) is Some(_) || there(save) != Some(false) { panic("read: something at work, or its labels not there to be set") }
-  t.click(.Button, label=save)
+  if core.asked.length() != 3 || core.asked[2].0 != "scheduling.setStation" || there(apply_one) != Some(true) { panic("setStation busy missing") }
+  (core.answers[2])(true)
   t.run_for(ui::move_most_ms)
-  if core.asked.length() != 3 || row() || there(save) != Some(true) { panic("saved: asked \{core.asked.length()} times, or not \{save} alone at work") }
-  (core.answers[2])(false)
+  if there(apply_one) != Some(false) { panic("failed save must keep picker open and ready to retry") }
+  t.click(.Button, label=apply_one)
   t.run_for(ui::move_most_ms)
-  if core.asked.length() != 4 || core.asked[3].0 != "scheduling.setStation" || row() || there(save) != Some(true) { panic("read before it is written: asked \{core.asked.length()} times, or not \{save} alone at work still") }
-  (core.answers[3])(true)
-  t.run_for(ui::move_most_ms)
-  if row() || there(retry) is Some(_) || there(save) != Some(false) { panic("not saved: something at work still, or its labels no more there") }
-  t.click(.Button, label=save)
-  t.run_for(ui::move_most_ms)
+  (core.answers[3])(false)
   (core.answers[4])(false)
-  (core.answers[5])(false)
-  let end = t.time() + ui::move_most_ms
-  while t.time() < end {
-    t.frame()
-    // (as drawn: what folds away is read out no more)
-    if row() || collections::arr_any(t.words(), fn(w) { w.0 == retry && w.5 > 0.0 }) { panic("saved: \{retry} shown as it folds away, or its row at work") }
-  }
-  if core.asked.length() != 6 || there(save) is Some(_) { panic("saved: asked \{core.asked.length()} times, or its labels there still") }
+  t.run_for(ui::move_most_ms)
+  if core.asked.length() != 5 || there(apply_one) is Some(_) { panic("saved: picker must close") }
   sfbase::reset()
 }

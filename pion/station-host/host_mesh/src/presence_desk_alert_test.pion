@@ -21,6 +21,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(10L),
     webhook_failures: Some(5L),
   }, 1000L, wall0)
@@ -33,6 +35,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: None,
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: None,
     webhook_failures: None,
   }, 31000L, wall0 + 30000L)
@@ -48,6 +52,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(11L),
     webhook_failures: Some(5L),
   }, 61000L, wall0 + 60000L)
@@ -75,6 +81,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(12L),
     webhook_failures: Some(5L),
   }, 91000L, wall0 + 90000L)
@@ -90,6 +98,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(14L),
     webhook_failures: Some(5L),
   }, 361000L, wall0 + 360000L)
@@ -116,6 +126,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(1),
     oldest_escalation_ms: Some(wall0 + 380000L),
     oldest_escalation_session_id: "s_tmp",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(14L),
     webhook_failures: Some(5L),
   }, 390000L, wall0 + 390000L)
@@ -128,6 +140,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(14L),
     webhook_failures: Some(5L),
   }, 420000L, wall0 + 420000L)
@@ -140,6 +154,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(20L),
     webhook_failures: Some(1L),
   }, 700000L, wall0 + 700000L)
@@ -150,6 +166,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(15L),
     webhook_failures: Some(1L),
   }, 730000L, wall0 + 730000L)
@@ -163,12 +181,12 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   let d_part = DeskAlertDetector::new()
   d_part.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 1000L, wall0)
   d_part.observe(DeskAlertSample::{
     healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 31000L, wall0 + 30000L)
   let hd_part_ev = d_part.due_pending(31000L)
@@ -176,7 +194,7 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   let _ = d_part.mark_partial("health_down", hd_part_ev[0].event_id, 31000L)
   d_part.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 61000L, wall0 + 60000L)
   let rec_after_partial = d_part.due_pending(61000L)
@@ -185,18 +203,18 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   let d_fail = DeskAlertDetector::new()
   d_fail.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 1000L, wall0)
   d_fail.observe(DeskAlertSample::{
     healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 31000L, wall0 + 30000L)
   let _ = d_fail.mark_failed("health_down", 31000L)
   d_fail.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 61000L, wall0 + 60000L)
   debug_assert(d_fail.due_pending(61000L).length() == 0, "0-delivered health_down emits no health_recovered")
@@ -207,19 +225,19 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   let d_rel_part = DeskAlertDetector::new()
   d_rel_part.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 1000L, wall0)
   d_rel_part.observe(DeskAlertSample::{
     healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 10000L, wall0 + 10000L)
   let hd_rel_1 = d_rel_part.due_pending(10000L)[0]
   d_rel_part.mark_sent("health_down", hd_rel_1.event_id, 10000L)
   d_rel_part.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 30000L, wall0 + 30000L)
   let hr_rel_1 = d_rel_part.due_pending(30000L)[0]
@@ -227,7 +245,7 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   let _ = d_rel_part.mark_partial("health_recovered", hr_rel_1.event_id, 30000L)
   d_rel_part.observe(DeskAlertSample::{
     healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 60000L, wall0 + 60000L)
   let relapse_ev = d_rel_part.due_pending(60000L)
@@ -237,25 +255,25 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   let d_rel_zero = DeskAlertDetector::new()
   d_rel_zero.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 1000L, wall0)
   d_rel_zero.observe(DeskAlertSample::{
     healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 10000L, wall0 + 10000L)
   let hd_rel_2 = d_rel_zero.due_pending(10000L)[0]
   d_rel_zero.mark_sent("health_down", hd_rel_2.event_id, 10000L)
   d_rel_zero.observe(DeskAlertSample::{
     healthy: Some(true), health_reason: "", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 30000L, wall0 + 30000L)
   let _ = d_rel_zero.mark_failed("health_recovered", 30000L)
   d_rel_zero.observe(DeskAlertSample::{
     healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
-    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    oldest_escalation_ms: None, oldest_escalation_session_id: "", escalations: [], escalations_complete: false,
     turn_errors: Some(0L), webhook_failures: Some(0L),
   }, 60000L, wall0 + 60000L)
   debug_assert(d_rel_zero.due_pending(60000L).length() == 0, "0-delivered recovery relapse keeps health_down cooldown")
@@ -268,6 +286,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(1),
     oldest_escalation_ms: Some(wall_now - 60000L),
     oldest_escalation_session_id: "s_fresh",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(15L),
     webhook_failures: Some(1L),
   }, 1000000L, wall_now)
@@ -281,6 +301,8 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
     escalation_count: Some(1),
     oldest_escalation_ms: Some(wall_now - DESK_ALERT_ESCALATION_WAIT_MS),
     oldest_escalation_session_id: "s_stale",
+    escalations: [],
+    escalations_complete: false,
     turn_errors: Some(15L),
     webhook_failures: Some(1L),
   }, 1001000L, wall_now + 1000L)
@@ -327,15 +349,15 @@ test "desk_alert escalation cursor persists across rounds to reach item 82 past 
   }
 
   // Round 1 scans item 1 + items 2..81 (4 pages of 20), returning saved cursor "0.s_legacy_81".
-  let (c1, o1, sid1, cur1) = desk_sample_escalations_with(None, fake_fetch)
+  let (c1, o1, sid1, _, cur1, complete1) = desk_sample_escalations_full_with(None, fake_fetch)
   debug_assert(c1 == Some(82) && o1.is_none() && sid1 == "", "round 1 saw 81 legacy zero rows")
-  debug_assert(cur1 == Some("0.s_legacy_81"), "round 1 saved cursor for next round")
+  debug_assert(cur1 == Some("0.s_legacy_81") && !complete1, "round 1 saved cursor for next round")
 
   // Round 2 resumes directly from saved cursor and finds the 82nd valid record!
-  let (c2, o2, sid2, cur2) = desk_sample_escalations_with(cur1, fake_fetch)
+  let (c2, o2, sid2, _, cur2, complete2) = desk_sample_escalations_full_with(cur1, fake_fetch)
   debug_assert(c2 == Some(82), "round 2 refreshed top-level count")
   debug_assert(o2 == Some(1700000123000L) && sid2 == "s_real_82", "round 2 reached item 82")
-  debug_assert(cur2.is_none(), "cursor cleared after finding valid escalated_ms")
+  debug_assert(cur2.is_none() && !complete2, "cursor cleared after reaching tail; resumed scan is incomplete")
 }
 
 test "desk_alert delivery ACK, signing vector, 500-byte summary cap, local chat binding, and byte-bounded inbox" (w : World) {
@@ -369,6 +391,8 @@ test "desk_alert delivery ACK, signing vector, 500-byte summary cap, local chat 
     session_id: "s_123",
     target_healthy: None,
     target_escalations: None,
+    target_escalation_sigs: None,
+    target_escalation_sigs_complete: false,
     target_turn_errors: None,
     target_webhook_failures: None,
     sig: "stale:2:s_123",
@@ -479,4 +503,308 @@ test "desk_alert exact metric matching ignores unrelated substrings" {
   ])
   debug_assert(desk_sum_counter_exact_opt(with_labels, DESK_METRIC_TURN_ERRORS) == Some(5L), "exact turn_errors summed across labels only")
   debug_assert(desk_sum_counter_exact_opt(with_labels, DESK_METRIC_WEBHOOK_FAILED) == Some(4L), "exact webhook_failed summed across labels only")
+}
+
+test "desk_alert detector: escalation signature diff handles 1->1 swap, 1->2 add B, version bump, legacy reason fallback, and multi-page fetch" {
+  let d = DeskAlertDetector::new()
+  let wall0 = 1700000000000L
+
+  // 1. Seed session A (version 1).
+  let entry_a_v1 = DeskEscalationEntry::{ session_id: "s_a", escalation_version: Some(1L), escalation_reason: "vip", escalated_ms: wall0 + 1000L }
+  d.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(1), oldest_escalation_ms: Some(wall0 + 1000L), oldest_escalation_session_id: "s_a",
+    escalations: [entry_a_v1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0 + 2000L)
+  let ev1 = d.due_pending(1000L)
+  debug_assert(ev1.length() == 1 && ev1[0].kind == "escalation_new" && ev1[0].session_id == "s_a", "initial escalation alerts s_a")
+  d.mark_sent("escalation_new", ev1[0].event_id, 1000L)
+
+  // 2. 1 -> 1 swap: A resolved, B added (same count = 1). Must trigger escalation_new pointing to s_b.
+  let entry_b_v1 = DeskEscalationEntry::{ session_id: "s_b", escalation_version: Some(1L), escalation_reason: "refund", escalated_ms: wall0 + 3000L }
+  d.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(1), oldest_escalation_ms: Some(wall0 + 3000L), oldest_escalation_session_id: "s_b",
+    escalations: [entry_b_v1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 31000L, wall0 + 32000L)
+  let ev2 = d.due_pending(31000L)
+  debug_assert(ev2.length() == 1 && ev2[0].kind == "escalation_new" && ev2[0].session_id == "s_b", "1->1 swap triggers escalation_new for s_b")
+  debug_assert(ev2[0].event_id != ev1[0].event_id, "1->1 swap gets fresh event_id")
+  d.mark_sent("escalation_new", ev2[0].event_id, 31000L)
+
+  // 3. Re-seed detector with [A(v1, oldest)] then 1 -> 2 add B(v1, newer) with A first in list.
+  //    Must trigger escalation_new pointing to s_b (NOT oldest s_a).
+  let d2 = DeskAlertDetector::new()
+  d2.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(1), oldest_escalation_ms: Some(wall0 + 1000L), oldest_escalation_session_id: "s_a",
+    escalations: [entry_a_v1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0 + 2000L)
+  let d2_ev1 = d2.due_pending(1000L)
+  d2.mark_sent("escalation_new", d2_ev1[0].event_id, 1000L)
+
+  d2.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(2), oldest_escalation_ms: Some(wall0 + 1000L), oldest_escalation_session_id: "s_a",
+    escalations: [entry_a_v1, entry_b_v1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 31000L, wall0 + 32000L)
+  let d2_ev2 = d2.due_pending(31000L)
+  debug_assert(d2_ev2.length() == 1 && d2_ev2[0].kind == "escalation_new" && d2_ev2[0].session_id == "s_b", "1->2 points to newly added s_b, not s_a")
+  d2.mark_sent("escalation_new", d2_ev2[0].event_id, 31000L)
+
+  // 4. Unchanged [A(v1), B(v1)] emits nothing.
+  d2.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(2), oldest_escalation_ms: Some(wall0 + 1000L), oldest_escalation_session_id: "s_a",
+    escalations: [entry_a_v1, entry_b_v1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 61000L, wall0 + 62000L)
+  debug_assert(d2.due_pending(61000L).length() == 0, "unchanged signatures emit no alert")
+
+  // 5. Version increment on s_a (1 -> 2) triggers escalation_new pointing to s_a.
+  let entry_a_v2 = DeskEscalationEntry::{ session_id: "s_a", escalation_version: Some(2L), escalation_reason: "vip", escalated_ms: wall0 + 9000L }
+  d2.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(2), oldest_escalation_ms: Some(wall0 + 3000L), oldest_escalation_session_id: "s_b",
+    escalations: [entry_b_v1, entry_a_v2],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 91000L, wall0 + 92000L)
+  let d2_ev3 = d2.due_pending(91000L)
+  debug_assert(d2_ev3.length() == 1 && d2_ev3[0].kind == "escalation_new" && d2_ev3[0].session_id == "s_a", "version bump triggers escalation_new for s_a")
+  d2.mark_sent("escalation_new", d2_ev3[0].event_id, 91000L)
+
+  // 6. Legacy Desk without escalation_version falls back to (session_id, escalation_reason).
+  let d_legacy = DeskAlertDetector::new()
+  let leg_a1 = DeskEscalationEntry::{ session_id: "s_leg", escalation_version: None, escalation_reason: "billing", escalated_ms: wall0 + 1000L }
+  d_legacy.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(1), oldest_escalation_ms: Some(wall0 + 1000L), oldest_escalation_session_id: "s_leg",
+    escalations: [leg_a1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0 + 2000L)
+  let l_ev1 = d_legacy.due_pending(1000L)
+  debug_assert(l_ev1.length() == 1 && l_ev1[0].session_id == "s_leg", "legacy initial alert")
+  d_legacy.mark_sent("escalation_new", l_ev1[0].event_id, 1000L)
+
+  d_legacy.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(1), oldest_escalation_ms: Some(wall0 + 1000L), oldest_escalation_session_id: "s_leg",
+    escalations: [leg_a1],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 31000L, wall0 + 32000L)
+  debug_assert(d_legacy.due_pending(31000L).length() == 0, "same legacy reason emits no alert")
+
+  let leg_a2 = DeskEscalationEntry::{ session_id: "s_leg", escalation_version: None, escalation_reason: "refund", escalated_ms: wall0 + 4000L }
+  d_legacy.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "",
+    escalation_count: Some(1), oldest_escalation_ms: Some(wall0 + 4000L), oldest_escalation_session_id: "s_leg",
+    escalations: [leg_a2],
+    escalations_complete: true,
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 61000L, wall0 + 62000L)
+  let l_ev2 = d_legacy.due_pending(61000L)
+  debug_assert(l_ev2.length() == 1 && l_ev2[0].kind == "escalation_new" && l_ev2[0].session_id == "s_leg", "changed legacy reason triggers escalation_new")
+
+  // 7. Multi-page fetch collects both oldest A and newer B even when page 0 already has a positive escalated_ms.
+  let fetch_two = fn(target : String) -> (Int, String) {
+    if target == "/v1/sessions?status=escalated&limit=1" {
+      return (200, "{\"escalated\":2,\"cursor\":\"1000.s_a\",\"items\":[{\"session_id\":\"s_a\",\"escalated_ms\":1000,\"escalation_version\":1,\"escalation_reason\":\"vip\"}]}")
+    }
+    if target.contains("cursor=1000.s_a") {
+      return (200, "{\"escalated\":2,\"items\":[{\"session_id\":\"s_b\",\"escalated_ms\":2000,\"escalation_version\":1,\"escalation_reason\":\"refund\"}]}")
+    }
+    (404, "{}")
+  }
+  let (cnt, oms, osid, entries, next_cur, complete) = desk_sample_escalations_full_with(None, fetch_two)
+  debug_assert(cnt == Some(2) && oms == Some(1000L) && osid == "s_a" && next_cur.is_none() && complete, "oldest preserved, cursor cleared, full scan complete")
+  debug_assert(entries.length() == 2 && entries[0].session_id == "s_a" && entries[1].session_id == "s_b", "both escalated entries fetched")
+  debug_assert(entries[0].escalation_version == Some(1L) && entries[1].escalation_reason == "refund", "version and reason parsed")
+}
+
+test "desk_alert pagination cursor reaches tail past 81 positive escalated_ms rows (81->82, 82->82 swap, version bump)" {
+  let wall0 = 1700000000000L
+  let fmt_sid = fn(idx : Int) -> String {
+    if idx < 10 { "s00" + idx.to_string() } else if idx < 100 { "s0" + idx.to_string() } else { "s" + idx.to_string() }
+  }
+  let make_page = fn(items_src : Array[DeskEscalationEntry], total : Int, offset : Int, limit : Int) -> String {
+    let items : Array[base_codec::Json] = []
+    let mut i = offset
+    let mut end = offset + limit
+    if end > items_src.length() { end = items_src.length() }
+    while i < end {
+      let e = items_src[i]
+      let fs : Array[(String, base_codec::Json)] = [
+        ("session_id", base_codec::json_str(e.session_id)),
+        ("escalated_ms", base_codec::json_int64(e.escalated_ms)),
+        ("escalation_reason", base_codec::json_str(e.escalation_reason)),
+      ]
+      match e.escalation_version {
+        Some(v) => fs.push(("escalation_version", base_codec::json_int64(v)))
+        None => ()
+      }
+      items.push(base_codec::json_obj(fs))
+      i = i + 1
+    }
+    let resp : Array[(String, base_codec::Json)] = [
+      ("escalated", base_codec::json_int(total)),
+      ("items", base_codec::json_arr(items)),
+    ]
+    if end < items_src.length() {
+      resp.push(("cursor", base_codec::json_str("off." + end.to_string())))
+    }
+    base_codec::json_stringify(base_codec::json_obj(resp))
+  }
+  let make_fetch = fn(rows : Array[DeskEscalationEntry]) -> (String) -> (Int, String) {
+    fn(target : String) -> (Int, String) {
+      if target == "/v1/sessions?status=escalated&limit=1" {
+        return (200, make_page(rows, rows.length(), 0, 1))
+      }
+      let marker = "cursor=off."
+      let pos = target.index_of(marker)
+      if pos >= 0 {
+        let raw = target.slice(pos + marker.length(), target.length())
+        let off = raw.to_int().unwrap_or(0)
+        return (200, make_page(rows, rows.length(), off, 20))
+      }
+      (404, "{}")
+    }
+  }
+  let sample_from_scan = fn(start_cursor : Option[String], rows : Array[DeskEscalationEntry]) -> (DeskAlertSample, Option[String]) {
+    let (cnt, oms, osid, entries, next_cur, complete) = desk_sample_escalations_full_with(start_cursor, make_fetch(rows))
+    (DeskAlertSample::{
+      healthy: Some(true), health_reason: "",
+      escalation_count: cnt, oldest_escalation_ms: oms, oldest_escalation_session_id: osid,
+      escalations: entries.to_imm(), escalations_complete: complete,
+      turn_errors: Some(0L), webhook_failures: Some(0L),
+    }, next_cur)
+  }
+
+  // 1. Seed 81 rows all with positive escalated_ms (single full scan from head completes in 5 pages).
+  let rows_81 : Array[DeskEscalationEntry] = []
+  for i in 1..<82 {
+    rows_81.push(DeskEscalationEntry::{ session_id: fmt_sid(i), escalation_version: Some(1L), escalation_reason: "vip", escalated_ms: wall0 + i.to_int64() * 1000L })
+  }
+  let d1 = DeskAlertDetector::new()
+  let (s_init, cur_init) = sample_from_scan(None, rows_81)
+  debug_assert(cur_init.is_none() && s_init.escalations_complete && s_init.escalations.length() == 81, "81 rows fit in 1 full scan")
+  d1.observe(s_init, 1000L, wall0 + 90000L)
+  let init_ev = d1.due_pending(1000L)
+  debug_assert(init_ev.length() == 1 && init_ev[0].kind == "escalation_new", "baseline seeded")
+  d1.mark_sent("escalation_new", init_ev[0].event_id, 1000L)
+
+  // 2. 81 -> 82 with new s082 at tail: R1 saves cursor + triggers count fallback; R2 alerts s082; R3 stays quiet.
+  let rows_82 : Array[DeskEscalationEntry] = []
+  for e in rows_81 { rows_82.push(e) }
+  rows_82.push(DeskEscalationEntry::{ session_id: "s082", escalation_version: Some(1L), escalation_reason: "refund", escalated_ms: wall0 + 82000L })
+  let (s82_r1, cur82_r1) = sample_from_scan(None, rows_82)
+  debug_assert(s82_r1.oldest_escalation_ms == Some(wall0 + 1000L) && cur82_r1 == Some("off.81") && !s82_r1.escalations_complete, "81->82 round 1 keeps cursor despite positive oldest")
+  d1.observe(s82_r1, 31000L, wall0 + 91000L)
+  let ev82_r1 = d1.due_pending(31000L)
+  debug_assert(ev82_r1.length() == 1 && ev82_r1[0].kind == "escalation_new" && ev82_r1[0].session_id == "", "81->82 round 1 triggers fallback escalation_new with empty session_id (not s001)")
+  d1.mark_sent("escalation_new", ev82_r1[0].event_id, 31000L)
+
+  let (s82_r2, cur82_r2) = sample_from_scan(cur82_r1, rows_82)
+  debug_assert(cur82_r2.is_none() && !s82_r2.escalations_complete, "81->82 round 2 reaches tail, clears cursor, stays incomplete")
+  d1.observe(s82_r2, 61000L, wall0 + 92000L)
+  let ev82_r2 = d1.due_pending(61000L)
+  debug_assert(ev82_r2.length() == 1 && ev82_r2[0].kind == "escalation_new" && ev82_r2[0].session_id == "s082", "81->82 round 2 alerts s082")
+  d1.mark_sent("escalation_new", ev82_r2[0].event_id, 61000L)
+
+  let (s82_r3, cur82_r3) = sample_from_scan(cur82_r2, rows_82)
+  debug_assert(cur82_r3 == Some("off.81") && !s82_r3.escalations_complete, "81->82 round 3 restarts from head")
+  d1.observe(s82_r3, 91000L, wall0 + 93000L)
+  debug_assert(d1.due_pending(91000L).length() == 0, "81->82 round 3 emits no false alert after partial tail merge")
+
+  // 3. Transient HTTP error on page 1 preserves unfinished cursor even when page 0 has positive escalated_ms.
+  let fetch_fail_pg1 = fn(target : String) -> (Int, String) {
+    if target == "/v1/sessions?status=escalated&limit=1" { return (200, make_page(rows_82, rows_82.length(), 0, 1)) }
+    (500, "{}")
+  }
+  let (ef_cnt, ef_oms, ef_sid, _, ef_cur, ef_complete) = desk_sample_escalations_full_with(Some("off.81"), fetch_fail_pg1)
+  debug_assert(ef_cnt == Some(82) && ef_oms == Some(wall0 + 1000L) && ef_sid == "s001", "page 0 positive oldest kept on page 1 HTTP error")
+  debug_assert(ef_cur == Some("off.81") && !ef_complete, "unfinished cursor kept on HTTP 500 despite positive oldest")
+
+  // 4. Positive-timestamp 82 -> 82 swap (s001 resolved, s083 added at tail).
+  let rows_swap : Array[DeskEscalationEntry] = []
+  for i in 1..<rows_82.length() { rows_swap.push(rows_82[i]) }
+  rows_swap.push(DeskEscalationEntry::{ session_id: "s083", escalation_version: Some(1L), escalation_reason: "outage", escalated_ms: wall0 + 83000L })
+  let (ssw_r1, cur_sw_r1) = sample_from_scan(None, rows_swap)
+  debug_assert(cur_sw_r1 == Some("off.81") && !ssw_r1.escalations_complete, "82->82 swap round 1 saves cursor")
+  d1.observe(ssw_r1, 121000L, wall0 + 94000L)
+  debug_assert(d1.due_pending(121000L).length() == 0, "82->82 swap round 1 prefix unchanged")
+  let (ssw_r2, cur_sw_r2) = sample_from_scan(cur_sw_r1, rows_swap)
+  debug_assert(cur_sw_r2.is_none() && !ssw_r2.escalations_complete, "82->82 swap round 2 reaches tail")
+  d1.observe(ssw_r2, 151000L, wall0 + 95000L)
+  let ev_sw = d1.due_pending(151000L)
+  debug_assert(ev_sw.length() == 1 && ev_sw[0].kind == "escalation_new" && ev_sw[0].session_id == "s083", "82->82 swap alerts s083")
+  d1.mark_sent("escalation_new", ev_sw[0].event_id, 151000L)
+
+  // 5. Positive-timestamp tail s082 version bump (v1 -> v2) caught on round 2.
+  let rows_bump : Array[DeskEscalationEntry] = []
+  for e in rows_82 {
+    rows_bump.push(if e.session_id == "s082" { DeskEscalationEntry::{ ..e, escalation_version: Some(2L), escalated_ms: wall0 + 96000L } } else { e })
+  }
+  let d2 = DeskAlertDetector::new()
+  d2.observe(s_init, 1000L, wall0 + 90000L)
+  d2.mark_sent("escalation_new", d2.due_pending(1000L)[0].event_id, 1000L)
+  d2.observe(s82_r1, 31000L, wall0 + 91000L)
+  d2.mark_sent("escalation_new", d2.due_pending(31000L)[0].event_id, 31000L)
+  d2.observe(s82_r2, 61000L, wall0 + 92000L)
+  d2.mark_sent("escalation_new", d2.due_pending(61000L)[0].event_id, 61000L)
+  let (sbm_r1, cur_bm_r1) = sample_from_scan(None, rows_bump)
+  debug_assert(cur_bm_r1 == Some("off.81") && !sbm_r1.escalations_complete, "version bump round 1 saves cursor")
+  d2.observe(sbm_r1, 91000L, wall0 + 97000L)
+  debug_assert(d2.due_pending(91000L).length() == 0, "version bump round 1 prefix unchanged")
+  let (sbm_r2, cur_bm_r2) = sample_from_scan(cur_bm_r1, rows_bump)
+  debug_assert(cur_bm_r2.is_none() && !sbm_r2.escalations_complete, "version bump round 2 reaches tail")
+  d2.observe(sbm_r2, 121000L, wall0 + 98000L)
+  let ev_bm = d2.due_pending(121000L)
+  debug_assert(ev_bm.length() == 1 && ev_bm[0].kind == "escalation_new" && ev_bm[0].session_id == "s082", "version bump alerts s082")
+
+  // 6. Partial delivery on tail s082 keeps pending escalation_new and its original event_id across prefix-only scans.
+  let d3 = DeskAlertDetector::new()
+  d3.observe(s_init, 1000L, wall0 + 90000L)
+  d3.mark_sent("escalation_new", d3.due_pending(1000L)[0].event_id, 1000L)
+  d3.observe(s82_r1, 31000L, wall0 + 91000L)
+  let d3_ev_r1 = d3.due_pending(31000L)
+  debug_assert(d3_ev_r1.length() == 1 && d3_ev_r1[0].session_id == "", "prefix count fallback leaves session_id empty")
+  d3.mark_sent("escalation_new", d3_ev_r1[0].event_id, 31000L)
+  d3.observe(s82_r2, 61000L, wall0 + 92000L)
+  let d3_ev_r2 = d3.due_pending(61000L)
+  debug_assert(d3_ev_r2.length() == 1 && d3_ev_r2[0].session_id == "s082", "tail scan alerts s082")
+  let d3_retry_ms = d3.mark_partial("escalation_new", d3_ev_r2[0].event_id, 61000L)
+  // Next round only scans prefix s001..s081 (!sigs_complete, cnt == prev == 82); pending retry must survive with same event_id.
+  d3.observe(s82_r3, 61000L + d3_retry_ms, wall0 + 93000L)
+  let d3_kept = d3.due_pending(61000L + d3_retry_ms)
+  debug_assert(d3_kept.length() == 1 && d3_kept[0].kind == "escalation_new" && d3_kept[0].session_id == "s082" && d3_kept[0].event_id == d3_ev_r2[0].event_id, "prefix-only incomplete scan preserves partially delivered pending event_id")
+
+  // 7. When confirmed_escalations stays at 81 (round 1 fallback was partial) and tail s082 is also partial,
+  //    a later prefix-only scan (!sigs_complete, cnt=82 > prev=81) must NOT overwrite s082 or its event_id with generic esc:82.
+  let d4 = DeskAlertDetector::new()
+  d4.observe(s_init, 1000L, wall0 + 90000L)
+  d4.mark_sent("escalation_new", d4.due_pending(1000L)[0].event_id, 1000L)
+  d4.observe(s82_r1, 31000L, wall0 + 91000L)
+  let d4_ev_r1 = d4.due_pending(31000L)
+  debug_assert(d4_ev_r1.length() == 1 && d4_ev_r1[0].session_id == "", "81->82 round 1 fallback has empty session_id")
+  let _ = d4.mark_partial("escalation_new", d4_ev_r1[0].event_id, 31000L)
+  debug_assert(d4.confirmed_escalations == Some(81), "partial round 1 leaves confirmed_escalations at 81")
+  d4.observe(s82_r2, 61000L, wall0 + 92000L)
+  let d4_ev_r2 = d4.due_pending(61000L)
+  debug_assert(d4_ev_r2.length() == 1 && d4_ev_r2[0].session_id == "s082", "tail scan refines pending alert to s082")
+  let d4_retry_ms = d4.mark_partial("escalation_new", d4_ev_r2[0].event_id, 61000L)
+  d4.observe(s82_r3, 61000L + d4_retry_ms, wall0 + 93000L)
+  let d4_kept = d4.due_pending(61000L + d4_retry_ms)
+  debug_assert(d4_kept.length() == 1 && d4_kept[0].kind == "escalation_new" && d4_kept[0].session_id == "s082" && d4_kept[0].event_id == d4_ev_r2[0].event_id, "prefix count-increase fallback preserves specific pending s082 retry and event_id")
 }

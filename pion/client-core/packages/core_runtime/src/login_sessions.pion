@@ -11,6 +11,7 @@
 // longer signed in has them let go of with its database (`login_sessions_forget`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "shell"
@@ -343,6 +344,95 @@ fn login_sessions_end(sess : RuntimeSession, sub : String, sign_in : String, ls 
   }
 }
 
+/// Build `core_bus::TypedLoginSessionsView` directly from the decorated `present_times_for_host` JSON array.
+fn login_sessions_typed_view(raw : base_codec::Json) -> Option[core_bus::TypedLoginSessionsView] {
+  let xs = match raw {
+    base_codec::Json::Arr(xs) => xs
+    _ => return None
+  }
+  let items : Array[core_bus::TypedLoginSessionItem] = Array::with_capacity(xs.length())
+  for x in xs {
+    let fs = match x {
+      base_codec::Json::Obj(fs) => fs
+      _ => return None
+    }
+    let mut id : Option[String] = None
+    let mut name : Option[String] = None
+    let mut created_at : Option[Int64] = None
+    let mut expires_at : Option[Int64] = None
+    let mut refresh_expires_at : Option[Int64] = None
+    let mut current : Option[Bool] = None
+    let mut time : Option[core_bus::BusJson] = None
+    let null_keys : Array[String] = []
+    let extra : Array[core_bus::TypedBusField] = []
+    for f in fs {
+      let (k, v) = f
+      match k {
+        "id" => match v {
+          base_codec::Json::Null => { id = None; core_bus::cb_mark_null_sorted(null_keys, "id") }
+          base_codec::Json::Str(s) => { id = Some(s); core_bus::cb_clear_null(null_keys, "id") }
+          _ => return None
+        }
+        "name" => match v {
+          base_codec::Json::Null => { name = None; core_bus::cb_mark_null_sorted(null_keys, "name") }
+          base_codec::Json::Str(s) => { name = Some(s); core_bus::cb_clear_null(null_keys, "name") }
+          _ => return None
+        }
+        "created_at" => match v {
+          base_codec::Json::Null => { created_at = None; core_bus::cb_mark_null_sorted(null_keys, "created_at") }
+          base_codec::Json::Num(n, raw_n) if core_bus::cb_is_i54_json_num(n, raw_n) => { created_at = Some(n.to_int64()); core_bus::cb_clear_null(null_keys, "created_at") }
+          _ => return None
+        }
+        "expires_at" => match v {
+          base_codec::Json::Null => { expires_at = None; core_bus::cb_mark_null_sorted(null_keys, "expires_at") }
+          base_codec::Json::Num(n, raw_n) if core_bus::cb_is_i54_json_num(n, raw_n) => { expires_at = Some(n.to_int64()); core_bus::cb_clear_null(null_keys, "expires_at") }
+          _ => return None
+        }
+        "refresh_expires_at" => match v {
+          base_codec::Json::Null => { refresh_expires_at = None; core_bus::cb_mark_null_sorted(null_keys, "refresh_expires_at") }
+          base_codec::Json::Num(n, raw_n) if core_bus::cb_is_i54_json_num(n, raw_n) => { refresh_expires_at = Some(n.to_int64()); core_bus::cb_clear_null(null_keys, "refresh_expires_at") }
+          _ => return None
+        }
+        "current" => match v {
+          base_codec::Json::Null => { current = None; core_bus::cb_mark_null_sorted(null_keys, "current") }
+          base_codec::Json::Bool(b) => { current = Some(b); core_bus::cb_clear_null(null_keys, "current") }
+          _ => return None
+        }
+        "time" => match v {
+          base_codec::Json::Null => { time = None; core_bus::cb_mark_null_sorted(null_keys, "time") }
+          _ => {
+            let bv = core_bus::cb_norm_bus_json(core_bus::from_base(v))
+            if !core_bus::cb_bus_json_finite(bv) {
+              return None
+            }
+            time = Some(bv)
+            core_bus::cb_clear_null(null_keys, "time")
+          }
+        }
+        _ => {
+          let bv = core_bus::cb_norm_bus_json(core_bus::from_base(v))
+          if !core_bus::cb_bus_json_finite(bv) {
+            return None
+          }
+          core_bus::cb_upsert_field_sorted(extra, k, bv)
+        }
+      }
+    }
+    items.push(core_bus::TypedLoginSessionItem::{
+      id,
+      name,
+      created_at,
+      expires_at,
+      refresh_expires_at,
+      current,
+      time,
+      null_keys: core_bus::Rows::of(null_keys),
+      extra: core_bus::Rows::of(extra),
+    })
+  }
+  Some(core_bus::TypedLoginSessionsView::{ items: core_bus::Rows::of(items) })
+}
+
 /// The `loginSessions` topic of `topic`'s `account`: one not signed in here is signed out (`routing.ts`); one signed
 /// in here, mounted or not, as kept in its own database, else its read's refusal, else waiting. A page showing it
 /// (`shown`) reads it where it was not read in this sign-in or its last read failed.
@@ -363,7 +453,13 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
     read_login_sessions_k(sess, account, fn() -> Unit { () })
   }
   match login_sessions_doc(sess, account, "login_sessions") {
-    Some(v) => protocol::CoreEvent::Value(id, sess.core.present_times_for_host(v, runtime_topic_host(sess)), None)
+    Some(v) => {
+      let decorated = sess.core.present_times_for_host(v, runtime_topic_host(sess))
+      match login_sessions_typed_view(decorated) {
+        Some(tv) => protocol::CoreEvent::View(id, core_bus::TypedView::LoginSessions(tv))
+        None => protocol::CoreEvent::Value(id, decorated, None)
+      }
+    }
     None =>
     match ls.refused {
       Some(err) => protocol::CoreEvent::Err(id, err)

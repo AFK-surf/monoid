@@ -367,12 +367,12 @@ fn emit_topic_refresh_sliced_body(
     emit_topic_refresh(slot_dev(sess), topic_name)
     return RefreshLeft::Done
   }
-  let include = fn(topic : protocol::Topic) -> Bool {
+  let include = fn(topic : protocol::Topic, sub_id : Option[Int64]) -> Bool {
     if !only(topic) {
       return false
     }
     match focus_targets {
-      Some(targets) => if topic_name == "chat" && !sess.core.chat_topic_matches_focus_targets(topic, targets) {
+      Some(targets) => if topic_name == "chat" && !sess.core.chat_topic_matches_focus_targets(topic, targets, sub_id=sub_id) {
         return false
       }
       None => ()
@@ -387,7 +387,7 @@ fn emit_topic_refresh_sliced_body(
   }
   // (a heavy view a hidden page left behind made now, as `set_in_view` makes it, not after a burst settles)
   if !deferred_only && protocol::evaluate_topic_policy(protocol::Topic::{ name: topic_name, params: [] }).lazy_when_idle {
-    sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) }, name=Some(topic_name))
+    sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t, None) }, name=Some(topic_name))
     return RefreshLeft::Done
   }
   // (how many of its pages and readers were made: none gives way before one is)
@@ -432,7 +432,7 @@ fn emit_topic_refresh_sliced_body(
         let router_projected : Map[String, (protocol::CoreEvent, Bool, Option[String])] = Map::new()
         for ri in cur.router_idx..<cur.router_readers.length() {
           let rsub = cur.router_readers[ri]
-          if !sess.core.router.current(rsub) || (deferred_only && !rsub.unseen_change) || !include(rsub.topic) {
+          if !sess.core.router.current(rsub) || (deferred_only && !rsub.unseen_change) || !include(rsub.topic, Some(rsub.id)) {
             continue
           }
           if made > 0 && spent() {
@@ -456,7 +456,8 @@ fn emit_topic_refresh_sliced_body(
         cur.router_done = true
       }
     } else {
-      let deltas = if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
+      let include_topic = fn(t : protocol::Topic) -> Bool { include(t, None) }
+      let deltas = if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include_topic) } else { sess.core.refresh_topic_with_topics(topic_name, include=include_topic) }
       for i in 0..<deltas.length() {
         let (topic, ev) = deltas[i]
         clear_runtime_kept_tokens(sess, topic)
@@ -492,7 +493,7 @@ fn emit_topic_refresh_sliced_body(
   }
   for k in start_k..<readers.length() {
     let sub = readers[k]
-    if !runtime_current(sess, sub) || (deferred_only && !sub.unseen_change) || !include(sub.topic) || !runtime_current(sess, sub) {
+    if !runtime_current(sess, sub) || (deferred_only && !sub.unseen_change) || !include(sub.topic, Some(sub.id)) || !runtime_current(sess, sub) {
       continue
     }
     match only_sub_ids {

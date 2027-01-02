@@ -5,13 +5,13 @@
 
 import "json"
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedOpenChat {
   pub station : String
   pub key : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedBadgeKinds {
   #json(default = false)
   pub on : Bool
@@ -35,7 +35,7 @@ pub fn TypedBadgeKinds::none() -> TypedBadgeKinds {
   TypedBadgeKinds::{ on: false, wait: false, failed: false, done: false, message: false, services: false }
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMarkItem {
   pub kind : String
@@ -65,7 +65,7 @@ pub struct TypedMarkItem {
   pub last_seq : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedWorkspaceMark {
   #json(default = 0L)
@@ -143,7 +143,3 @@ pub struct TypedWorkspaceMarksView {
   #json(default = TypedBadgeKinds::none())
   pub badge_kinds : TypedBadgeKinds
 }
-
-pub fn mark_to_json(m : TypedWorkspaceMark) -> String { strip_null_fields(json::to_string(m)) }
-
-pub fn mark_item_to_json(it : TypedMarkItem) -> String { strip_null_fields(json::to_string(it)) }

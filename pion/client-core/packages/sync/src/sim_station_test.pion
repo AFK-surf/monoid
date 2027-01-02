@@ -1826,7 +1826,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
     }
-  } else if stmt_id == queries.q_select_c_id_c_last_active_c_json {
+  } else if stmt_id == queries.q_select_c_id_c_last_active_c_json || stmt_id == queries.q_marks_dirty {
     // (`marks_rows.pion` `MarksMemo::of_station`: the dirty rows of one station, `?2`, by id)
     let ids = match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
@@ -1989,7 +1989,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt_id == queries.q_insert_into_list_station_list_confirmed_rev_values || stmt_id == queries.q_insert_into_list_station_list_confirmed_rev_values_2 {
     self.lists.set(p_str(p, 0), true)
     changed = 1
-  } else if stmt_id == queries.q_sql_log_put_letter || stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES ") {
+  } else if stmt_id == queries.q_sql_log_put_letter || stmt.starts_with("INSERT INTO letter (station, thread, n, json) VALUES ") {
     for row in 0..<(p.length() / 4) {
       let at = row * 4
       self.letter_rows.set(p_str(p, at) + " " + p_int(p, at + 1).to_string() + " " + p_int(p, at + 2).to_string(), p_str(p, at + 3))
@@ -3359,6 +3359,33 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
       _ => ()
+    }
+  } else if stmt.contains("EXISTS(SELECT 1 FROM moved n") {
+    let single = stmt.contains("m.station = ?1")
+    let parsed = base_codec::json_parse(p_str(p, if single { 1 } else { 0 }))
+    if parsed is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) {
+      for key in pairs {
+        let pair = if single { base_codec::json_arr([base_codec::json_str(p_str(p, 0)), key]) } else { key }
+        if pair is base_codec::Json::Arr(el) && el.length() >= 2 {
+          let origin = match el[0] {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+          let sess = match el[1] {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+          if self.moved_rows.get(origin + ":" + sess) is Some((_, _, dest, _, _, _, _)) {
+            let more = if self.moved_rows.contains(dest + ":" + sess) { 1 } else { 0 }
+            rows.push(base_codec::json_arr([
+              base_codec::json_str(origin),
+              base_codec::json_str(sess),
+              base_codec::json_str(dest),
+              base_codec::json_int(more),
+            ]))
+          }
+        }
+      }
     }
   } else if stmt_id == queries.q_select_archived_id_thread_session_from_chat_where {
     let st = p_str(p, 0)
@@ -8899,6 +8926,7 @@ struct SimAnswerQueries {
   q_select_id_last_active_json_unread_from_chat_2 : Int
   q_select_c_station_c_id_c_last_active : Int
   q_select_c_id_c_last_active_c_json : Int
+  q_marks_dirty : Int
   q_select_1_from_chat_tag_where_station_1 : Int
   q_select_count_from_chat_where_station_and_archived : Int
   q_select_station_from_list_where_station_in_select : Int
@@ -9267,6 +9295,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_id_last_active_json_unread_from_chat_2: add("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)"),
       q_select_c_station_c_id_c_last_active: add("SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"),
       q_select_c_id_c_last_active_c_json: add("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"),
+      q_marks_dirty: add(views::MARKS_DIRTY),
       q_select_1_from_chat_tag_where_station_1: add("SELECT 1 FROM chat_tag WHERE station = ?1 AND tag = ?2 LIMIT 1"),
       q_select_count_from_chat_where_station_and_archived: add("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1"),
       q_select_station_from_list_where_station_in_select: add("SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2"),

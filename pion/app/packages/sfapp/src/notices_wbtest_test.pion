@@ -187,6 +187,27 @@ test "a chat on top as the app goes behind: a notification of it come meanwhile 
 }
 
 ///|
+test "what the core says is over is taken off alone and once: what a chat says, what it asks, then both" {
+  let calls : Array[Made] = []
+  let sys = fake_system()
+  let (says, asks) = ("ws1/st1/s-c9", "ws1/st1/s-c9#urgent")
+  let said = fn(tags : Array[String]) -> codec::Json {
+    let off = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(tags.length().to_double(), Option::None)), ("tags", codec::Json::Array(collections::arr_map(tags, fn(tag) { codec::Json::String(tag) })))]))
+    codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("withdraw", off), ("show", codec::Json::Array([]))]))
+  }
+  let notify = signals::signal(said([]))
+  let t = notify_core(calls, sys, notify=notify)
+  let tags : Array[String] = []
+  for now in [[says], [asks], [says, asks], []] {
+    sys.cancelled.clear()
+    for tag in now { tags.push(tag) }
+    notify.set(said(tags))
+    t.frame()
+    if sys.cancelled != now { panic("taken off: " + sys.cancelled.join(", ") + "; said: " + now.join(", ")) }
+  }
+}
+
+///|
 test "共享调试's notification tapped (AdbShare.java): settings' 共享调试 opens over Home" {
   let calls : Array[Made] = []
   let sys = fake_system()

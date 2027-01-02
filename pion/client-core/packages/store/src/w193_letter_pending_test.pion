@@ -287,7 +287,7 @@ fn W193LetterDb::handle(self : W193LetterDb, op : String, args : base_codec::Jso
       self.fail_next_run = false
       return shell::AskResult::Err(shell::ShellError::{ message: "forced run fail" })
     }
-    if stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES ") {
+    if stmt.starts_with("INSERT INTO letter (station, thread, n, json) VALUES ") {
       self.letter_insert_stmts += 1
       let mut changes = 0
       let mut i = 0
@@ -305,20 +305,6 @@ fn W193LetterDb::handle(self : W193LetterDb, op : String, args : base_codec::Jso
         i += 4
       }
       return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(changes))]))
-    }
-    if stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) SELECT") {
-      self.letter_insert_stmts += 1
-      let st = w193_pstr(params, 0)
-      let th = w193_pint(params, 1)
-      let n = w193_pint(params, 2)
-      let raw = w193_pstr(params, 3)
-      let rk = w193_row_key(st, th, n)
-      if self.rows.get(rk) == Some(raw) {
-        return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(0))]))
-      }
-      self.rows.set(rk, raw)
-      self.dirty_writes += 1
-      return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
     }
     return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(0))]))
   }

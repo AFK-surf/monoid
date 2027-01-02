@@ -1,6 +1,12 @@
 import "codec"
+import "collections"
+import "core_bus"
 import "settings"
+import "sf"
 import "sfbase"
+import "signals"
+import "ui"
+import "view"
 
 test "station labels preserve other scheduling fields and clear the last field with null" {
   let labels = settings::obj([("pool", settings::str("edge-a"))])
@@ -117,4 +123,1487 @@ test "pm_filter_parts slices ASCII, CJK, emoji, and no-colon label titles cleanl
   let no_colon_emoji = PmFilter::{ field: "labels", value: "10:🚀紧急true", title: "🚀紧急", exclude: true }
   if pm_filter_parts(no_colon_emoji) != (labels_title, is_not_op, "🚀紧急") { panic("no-colon emoji parts") }
   if pm_label_dot_key(no_colon_emoji.title) != "🚀紧急" { panic("no-colon emoji dot key") }
+}
+
+fn lb_test_station(id : String, name : String, labels : Array[(String, String)], online~ : Bool = true, console_only~ : Bool = false) -> core_bus::TypedStationRow {
+  let pairs = collections::arr_map(labels, fn(kv) { (kv.0, settings::str(kv.1)) })
+  let fields : Array[(String, codec::Json)] = [
+    ("station", settings::str("ws1/" + id)),
+    ("id", settings::str(id)),
+    ("name", settings::str(name)),
+    ("summary", settings::str(if online { "ready" } else { "offline" })),
+    ("online", if online { codec::Json::True } else { codec::Json::False }),
+  ]
+  if !pairs.is_empty() { fields.push(("labels", settings::obj(pairs))) }
+  if console_only {
+    fields.push(("consoleManaged", codec::Json::True))
+    fields.push(("profileMode", settings::str("console_only")))
+  }
+  let raw = codec::Json::Array([settings::obj(fields)])
+  match core_bus::view_read("stations", raw.stringify()) {
+    Some(core_bus::TypedView::Stations(rs)) if !rs.items.is_empty() => rs.items[0]
+    _ => panic("decode lb_test_station")
+  }
+}
+
+test "shared label catalog computes tri-state 0/1/2, deduplicates known labels, and station impact tracks gained/lost/host/whitelist/expr" {
+  sf::set_words(sfbase::fill)
+  // Tri-state catalog across 2 stations
+  let (items, has_any) = label_catalog_of_targets(
+    [[("vip", "true"), ("region", "shanghai")], [("vip", "true"), ("region", "tokyo")]],
+    [("gpu", "true"), ("region", "shanghai")],
+    [("env", "prod")],
+  )
+  if !has_any { panic("has_any") }
+  let find_init = fn(k : String, v : String) -> Int {
+    for it in items { if it.k == k && it.v == v { return it.init } }
+    -1
+  }
+  if find_init("vip", "true") != 2 { panic("vip should be all-selected (2)") }
+  if find_init("region", "shanghai") != 1 { panic("shanghai should be mixed (1)") }
+  if find_init("region", "tokyo") != 1 { panic("tokyo should be mixed (1)") }
+  if find_init("gpu", "true") != 0 { panic("gpu known unselected (0)") }
+  if find_init("env", "prod") != 0 { panic("env created unselected (0)") }
+
+  // apply_label_ops_map preserves unrelated keys and checks 64 limit
+  if apply_label_ops_map(Some(settings::obj([("a", settings::str("1")), ("b", settings::str("2"))])), [("b", "3")], [("a", "1")]) != .Put(settings::obj([("b", settings::str("3"))])) {
+    panic("station apply_label_ops_map")
+  }
+  if apply_label_ops_map(Some(settings::obj([("a", settings::str("1"))])), [], [("a", "2")]) != .Same {
+    panic("value-scoped remove no-op")
+  }
+
+  // Impact calculation: gained, lost, host excluded, allowAuto whitelist, matchExpressions, empty
+  let st_host = ShareStation::{ id: "st1", station: "ws1/st1", name: "Willow", online: true, joined: false, accept_auto_chats: false, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [("region", "shanghai")], egress_group: "" }
+  let st_other = ShareStation::{ ..st_host, id: "st2", station: "ws1/st2", name: "Maple", labels: [("工作区白名单", "true")] }
+  let p_host_wl = ProfileRow::{ ..no_profile_row, id: "p1", name: "HostWL", station: "ws1/st1", share_auto: true }
+  let p_other_sh = ProfileRow::{ ..no_profile_row, id: "p2", name: "Lin", station: "ws1/st2", share_selector: Some(settings::obj([("matchLabels", settings::obj([("region", settings::str("shanghai"))]))])) }
+  let p_expr = ProfileRow::{ ..no_profile_row, id: "p3", name: "Kai", station: "ws1/st3", share_selector: Some(settings::obj([("matchExpressions", codec::Json::Array([settings::obj([("key", settings::str("tier")), ("operator", settings::str("In")), ("values", codec::Json::Array([settings::str("gpu"), settings::str("tpu")]))])]))])) }
+  let p_unshared = ProfileRow::{ ..no_profile_row, id: "p4", name: "Private", station: "ws1/st2" }
+  let profs = [p_host_wl, p_other_sh, p_expr, p_unshared]
+
+  // Empty ops -> empty impact
+  if station_label_share_impact([st_host], [], [], profs) != ([], []) { panic("empty ops") }
+  // Adding whitelist on st1 MUST exclude p_host_wl (host is st1); adding tier=gpu gains Kai; removing region=shanghai loses Lin
+  let (gained, lost) = station_label_share_impact([st_host], [("工作区白名单", "true"), ("tier", "gpu")], [("region", "shanghai")], profs)
+  if gained != ["Kai"] { panic("expected gained [Kai], got " + gained.join(",")) }
+  if lost != ["Lin"] { panic("expected lost [Lin], got " + lost.join(",")) }
+  // Removing whitelist on st2 loses HostWL (whose host is st1)
+  let (g2, l2) = station_label_share_impact([st_other], [], [("工作区白名单", "true")], profs)
+  if !g2.is_empty() || l2 != ["HostWL"] { panic("expected lost [HostWL]") }
+  // Impact name truncation (>3) uses {more} cleanly across locales
+  let four = station_impact_names(["A", "B", "C", "D"])
+  if !four.contains("，另有 1 个") { panic("zh impactMore expected '，另有 1 个', got " + four) }
+  // Same display name with different account IDs must BOTH be counted (P1-2)
+  let p_dup1 = ProfileRow::{ ..no_profile_row, id: "p_a", key: "ws1/st2#p_a", name: "Alex", station: "ws1/st2", share_auto: true }
+  let p_dup2 = ProfileRow::{ ..no_profile_row, id: "p_b", key: "ws1/st3#p_b", name: "Alex", station: "ws1/st3", share_auto: true }
+  let (g_dup, _) = station_label_share_impact([st_host], [("工作区白名单", "true")], [], [p_dup1, p_dup2])
+  if g_dup.length() != 2 { panic("same display name distinct accounts must both count, got " + g_dup.length().to_string()) }
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh-TW"))
+  let four_tw = station_impact_names(["A", "B", "C", "D"])
+  sf::set_language(Some("en"))
+  let four_en = station_impact_names(["A", "B", "C", "D"])
+  sf::set_language(Some("ja"))
+  let four_ja = station_impact_names(["A", "B", "C", "D"])
+  sf::set_language(Some("ko"))
+  let four_ko = station_impact_names(["A", "B", "C", "D"])
+  sf::set_language(Option::None)
+  if !four_tw.contains("，另有 1 個") { panic("zh-TW impactMore expected '，另有 1 個', got " + four_tw) }
+  if !four_en.contains("1 more") { panic("en impactMore expected '1 more', got " + four_en) }
+  if !four_ja.contains("1 件") { panic("ja impactMore expected '1 件', got " + four_ja) }
+  if !four_ko.contains("1개") { panic("ko impactMore expected '1개', got " + four_ko) }
+}
+
+test "station list label counts put whitelist first, filter accurately, and exclude offline/console_only from batch" {
+  let rows = [
+    lb_test_station("st1", "Willow", [("region", "tokyo"), ("gpu", "true")]),
+    lb_test_station("st2", "Maple", [("工作区白名单", "true"), ("region", "shanghai")]),
+    lb_test_station("st3", "Cedar", [("region", "tokyo")], online=false),
+    lb_test_station("st4", "Cloud", [("gpu", "true")], console_only=true),
+  ]
+  let counts = sl_label_counts(rows)
+  if counts.is_empty() || counts[0].0 != ("工作区白名单", "true") || counts[0].1 != 1 {
+    panic("whitelist must sort first")
+  }
+  if !sl_matches_filter(rows[0], Some(("gpu", "true"))) || sl_matches_filter(rows[1], Some(("gpu", "true"))) {
+    panic("filter match mismatch")
+  }
+  if !sl_row_batchable(rows[0]) || sl_row_batchable(rows[2]) || sl_row_batchable(rows[3]) {
+    panic("batchable must require online full station")
+  }
+}
+
+test "station header label picker renders clickable pills, + 标签 when empty, hides old 运行设置 row, shows impact warning, and audits cleanly" {
+  sf::set_words(sfbase::fill)
+  let raw_with = str_rich_station_raw(with_disabled_runtimes=false)
+  let snap_with = match core_bus::view_read("station", raw_with) { Some(core_bus::TypedView::Station(sv)) => sv; _ => panic("rich station") }
+  let head = codec::Json::String("view lb")
+  let was = sfbase::chats_typed_lookup.v
+  let calls : Array[(String, codec::Json)] = []
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap_with)) } else { Option::None }
+  }
+  let shared_profiles = settings::obj([("items", codec::Json::Array([
+    settings::obj([
+      ("key", settings::str("ws1/st2#p2")),
+      ("station", settings::str("ws1/st2")),
+      ("title", settings::str("lin@example.com")),
+      ("shared", codec::Json::True),
+      ("shareSelector", settings::obj([("matchLabels", settings::obj([("env", settings::str("prod"))]))])),
+      ("profile", settings::obj([("id", settings::str("p2")), ("name", settings::str("Lin (lin@example.com)"))])),
+    ]),
+  ]))])
+  let t = str_station_tester("settings", head, calls, reply=fn(name, _) {
+    if name == "scheduling.station" {
+      Some(Ok(settings::obj([("supported", codec::Json::True), ("canEdit", codec::Json::True), ("scheduling", settings::obj([("labels", settings::obj([("tier", settings::str("gpu"))]))]))])))
+    } else if name == "scheduling.setStation" {
+      Some(Ok(settings::obj([("supported", codec::Json::True)])))
+    } else {
+      Option::None
+    }
+  }, over_topic=fn(name, _, base) {
+    if name == "profiles" { sfbase::Topic::{ value: Some(shared_profiles), error: Option::None, version: 1 } } else { base }
+  })
+  // Old 运行设置 row is gone; header pill is clickable.
+  if t.query(.Link, label=sf::t("web-pages.labels.title")) is Some(_) { panic("old settings labels row must be removed") }
+  t.click(.Button, label="tier: gpu")
+  t.run_for(ui::move_most_ms)
+  t.type_text("env=prod")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !words.contains("Lin") { panic("expected shared account impact notice mentioning Lin, got: " + words) }
+  let audit = t.audit()
+  if !audit.is_empty() {
+    panic("header picker audit failed: " + audit.join(" | "))
+  }
+  sfbase::chats_typed_lookup.v = was
+  sfbase::reset()
+}
+
+test "stations list label filter, multi-select transparent checked rows, liquid-glass dock, and partial batch failure retention" {
+  sf::set_words(sfbase::fill)
+  let st_arr = codec::Json::Array([
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("labels", settings::obj([("工作区白名单", settings::str("true")), ("gpu", settings::str("true"))]))]),
+    settings::obj([("station", settings::str("ws1/st2")), ("id", settings::str("st2")), ("name", settings::str("Maple")), ("online", codec::Json::True), ("labels", settings::obj([("region", settings::str("tokyo"))]))]),
+    settings::obj([("station", settings::str("ws1/st3")), ("id", settings::str("st3")), ("name", settings::str("Cedar")), ("online", codec::Json::False)]),
+  ])
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Stations, 1280.0, platform=0, h=800.0, over=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "stations" { sfbase::Topic::{ value: Some(st_arr), error: Option::None, version: 1 } } else { (s.topic_read)(name, params) }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        let addr = settings::text(Some(params), "station")
+        if name == "scheduling.station" {
+          done(Ok(settings::obj([("supported", codec::Json::True), ("canEdit", codec::Json::True), ("scheduling", settings::obj([("labels", codec::Json::Null)]))])))
+        } else if name == "scheduling.setStation" {
+          if addr == "ws1/st2" {
+            done(Err(settings::obj([("message", settings::str("boom"))])))
+          } else {
+            done(Ok(settings::obj([("supported", codec::Json::True)])))
+          }
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  // Overview card must sit above the label filter bar and stay on full-workspace counts while filtering
+  let ov_title = sf::t("web-pages.stations.overview.title")
+  let all_title = sf::t("web-pages.labels.filterAll")
+  let mut ov_y = -1.0
+  let mut filter_y = -1.0
+  let mut before_summary = ""
+  for item in t.words() {
+    let (txt, _, y, _, _, _) = item
+    if txt == ov_title && ov_y < 0.0 { ov_y = y }
+    if txt == all_title && filter_y < 0.0 { filter_y = y }
+    if txt.contains("2/3") { before_summary = txt }
+  }
+  if !(ov_y >= 0.0 && filter_y > ov_y) { panic("expected overview above label filter: ov_y=" + ov_y.to_string() + " filter_y=" + filter_y.to_string()) }
+  if before_summary == "" { panic("expected full-workspace overview summary before filter") }
+  // Filter by gpu -> hides Maple while overview keeps full-workspace summary
+  t.tap_text("gpu")
+  t.run_for(ui::move_most_ms)
+  let ws_gpu = collections::arr_map(t.words(), fn(w) { w.0 })
+  if ws_gpu.contains("Maple") || !ws_gpu.contains("Willow") { panic("filter gpu failed") }
+  if !ws_gpu.contains(before_summary) { panic("overview summary changed under filter: expected " + before_summary) }
+  // Back to all
+  t.tap_text(sf::t("web-pages.labels.filterAll"))
+  t.run_for(ui::move_most_ms)
+  // Enter multi-select from header, pick Willow & Maple
+  t.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow")
+  t.tap_text("Maple")
+  t.run_for(ui::move_most_ms)
+  let dock_words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  let want_sel = sf::t("web-pages.labels.selectedStations", args=[("n", "2")])
+  if !dock_words.contains(want_sel) { panic("missing dock count: " + want_sel) }
+  // Open batch label picker via unified web-pages.labels.editAction button, add env=prod, apply -> st1 succeeds, st2 fails and stays selected
+  t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t.run_for(ui::move_most_ms)
+  t.type_text("env=prod")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "2")]))
+  t.run_for(ui::move_most_ms)
+  let want_one = sf::t("web-pages.labels.selectedStations", args=[("n", "1")])
+  let after_words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !after_words.contains(want_one) { panic("partial failure must retain failed station selected") }
+  let audit = t.audit()
+  if !audit.is_empty() {
+    panic("stations list batch audit failed: " + audit.join(" | "))
+  }
+  sfbase::reset()
+}
+
+test "settings nav disambiguates 对话标签 while keeping 搜索 标签 matchable" {
+  sf::set_words(sfbase::fill)
+  let st_arr = codec::Json::Array([
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("overview", settings::obj([("features", codec::Json::Array([settings::str("projects")]))]))]),
+  ])
+  let t = setting_tester(.Home, 1280.0, platform=0, h=800.0, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      if name == "stations" { sfbase::Topic::{ value: Some(st_arr), error: Option::None, version: 1 } } else { (s.topic_read)(name, params) }
+    } }
+  })
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  let chat_tags = sf::t("web-pages.settings.nav.chatTags")
+  let words = collections::arr_map(t.words(), fn(w) { w.0 })
+  if !words.contains(chat_tags) { panic("settings nav missing " + chat_tags + " in " + words.join(",")) }
+  if words.contains(sf::t("web-pages.projects.tab_tags")) { panic("settings nav must not show bare 标签") }
+  // Searching "标签" must still match 对话标签
+  t.tap_text("搜索设置")
+  t.type_text(sf::t("web-pages.projects.tab_tags"))
+  t.run_for(ui::move_most_ms)
+  let hit_words = collections::arr_map(t.words(), fn(w) { w.0 })
+  if !hit_words.contains(chat_tags) { panic("searching 标签 must match " + chat_tags) }
+  sfbase::reset()
+}
+
+test "station labels picker layout survives 60/120/24/7 FPS and 320px/390px narrow widths" {
+  sf::set_words(sfbase::fill)
+  let st_arr = codec::Json::Array([
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("labels", settings::obj([("gpu", settings::str("true"))]))]),
+    settings::obj([("station", settings::str("ws1/st2")), ("id", settings::str("st2")), ("name", settings::str("Maple")), ("online", codec::Json::True)]),
+  ])
+  let open_list = fn(w : Double, h : Double) -> ui::Tester {
+    setting_tester(.Stations, w, platform=2, h=h, over=fn(s) {
+      sfbase::Source::{
+        ..s,
+        topic_read: fn(name, params) {
+          if name == "stations" { sfbase::Topic::{ value: Some(st_arr), error: Option::None, version: 1 } } else { (s.topic_read)(name, params) }
+        },
+        call: fn(name, params, done) {
+          if name == "scheduling.station" {
+            done(Ok(settings::obj([("supported", codec::Json::True), ("canEdit", codec::Json::True), ("scheduling", settings::obj([("labels", codec::Json::Null)]))])))
+          } else {
+            (s.call)(name, params, done)
+          }
+        },
+      }
+    })
+  }
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let dt = 1000.0 / fps
+    let t = open_list(390.0, 844.0)
+    t.set_frame_period(dt)
+    t.tap_text(sf::t("web-main.newChat.multiSelect"))
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Willow")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+    t.run_for(ui::move_most_ms)
+    let audit = t.audit()
+    if !audit.is_empty() { panic("audit failed at fps=" + fps.to_string() + ": " + audit.join(" | ")) }
+    sfbase::reset()
+  }
+  // 320px narrow phone dock check
+  let t320 = open_list(320.0, 844.0)
+  t320.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t320.run_for(ui::move_most_ms)
+  t320.tap_text("Willow")
+  t320.run_for(ui::move_most_ms)
+  if !t320.audit().is_empty() { panic("audit failed at 320px: " + t320.audit().join(" | ")) }
+  sfbase::reset()
+}
+
+test "stations list multi-select keeps toggle in header, hides add, drops duplicate cancel, and aligns non-batchable rows" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  let st_arr = codec::Json::Array([
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("labels", settings::obj([("gpu", settings::str("true"))]))]),
+    settings::obj([("station", settings::str("ws1/st2")), ("id", settings::str("st2")), ("name", settings::str("Maple")), ("online", codec::Json::True)]),
+    settings::obj([("station", settings::str("ws1/st3")), ("id", settings::str("st3")), ("name", settings::str("Cedar")), ("online", codec::Json::False)]),
+    settings::obj([("station", settings::str("ws1/st4")), ("id", settings::str("st4")), ("name", settings::str("Cloud")), ("online", codec::Json::True), ("consoleManaged", codec::Json::True), ("profileMode", settings::str("console_only"))]),
+  ])
+  for case in [(390.0, 844.0, 2, "phone"), (1280.0, 800.0, 0, "desk")] {
+    let (w, h, pf, tag) = case
+    let t = setting_tester(.Stations, w, platform=pf, h=h, over=fn(s) {
+      sfbase::Source::{
+        ..s,
+        topic_read: fn(name, params) {
+          if name == "stations" { sfbase::Topic::{ value: Some(st_arr), error: Option::None, version: 1 } } else { (s.topic_read)(name, params) }
+        },
+      }
+    })
+    let add_label = sf::t("android-misc.bar.action.stations")
+    let multi_label = sf::t("web-main.newChat.multiSelect")
+    let cancel_label = sf::t("common.cancel")
+    let edit_label = sf::t("web-pages.labels.editAction")
+    let all_label = sf::t("web-pages.labels.filterAll")
+    let ov_label = sf::t("web-pages.stations.overview.title")
+    // Normal mode: Multi-select sits in header beside Add, strictly above overview & filter bar.
+    let multi_btn = t.get(.Button, label=multi_label)
+    if t.query(.Button, label=add_label) is Option::None {
+      panic(tag + ": add button must be visible before multi-select")
+    }
+    let ov_rect = match t.rect_of(ov_label) { Some(r) => r, Option::None => panic(tag + ": missing overview rect") }
+    let filter_rect = match t.rect_of(all_label) { Some(r) => r, Option::None => panic(tag + ": missing filter rect") }
+    if !(multi_btn.rect.1 + multi_btn.rect.3 <= ov_rect.1 + 1.0) {
+      panic(tag + ": multi-select must sit in top bar above overview, multi_y=" + multi_btn.rect.1.to_string() + " ov_y=" + ov_rect.1.to_string())
+    }
+    if !(filter_rect.1 > ov_rect.1) {
+      panic(tag + ": filter bar must sit below overview")
+    }
+    // Enter multi-select: Add hides, single Cancel replaces Multi-select in top bar, filter bar stays pure.
+    t.click(.Button, label=multi_label)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label=add_label) is Some(_) {
+      panic(tag + ": add button must hide during multi-select")
+    }
+    if t.query(.Button, label=multi_label) is Some(_) {
+      panic(tag + ": multi-select label must switch to cancel")
+    }
+    if t.query(.Button, label=sf::t("common.done")) is Some(_) {
+      panic(tag + ": Done pill must not exist")
+    }
+    let cancel_btns = collections::arr_filter(t.all(.Button), fn(b) { b.label == cancel_label })
+    if cancel_btns.length() != 1 {
+      panic(tag + ": expected exactly 1 Cancel button (header only), got " + cancel_btns.length().to_string())
+    }
+    if !((cancel_btns[0].rect.1 - multi_btn.rect.1).abs() <= 2.0) {
+      panic(tag + ": Cancel must stay in header where Multi-select was")
+    }
+    // Select Willow -> dock shows Edit labels and NO duplicate Cancel.
+    t.tap_text("Willow")
+    t.run_for(ui::move_most_ms)
+    let cancel_btns_dock = collections::arr_filter(t.all(.Button), fn(b) { b.label == cancel_label })
+    if cancel_btns_dock.length() != 1 {
+      panic(tag + ": bottom dock must NOT add a duplicate Cancel button, got " + cancel_btns_dock.length().to_string())
+    }
+    if t.query(.Button, label=edit_label) is Option::None {
+      panic(tag + ": bottom dock must show Edit labels button")
+    }
+    if t.query(.Button, label=sf::t("web-pages.labels.title")) is Some(_) {
+      panic(tag + ": bottom dock must not show bare noun Labels button")
+    }
+    // Only batchable rows expose Checkbox; non-batchable names align vertically with Willow.
+    let checks = collections::arr_map(t.all(.Checkbox), fn(n) { n.label })
+    if !checks.contains("Willow") || !checks.contains("Maple") {
+      panic(tag + ": selectable rows must expose Checkbox, got " + checks.join(","))
+    }
+    if checks.contains("Cedar") || checks.contains("Cloud") {
+      panic(tag + ": non-batchable rows must not expose Checkbox, got " + checks.join(","))
+    }
+    let x_of = fn(name : String) -> Double {
+      collections::arr_filter(t.words(), fn(item) { item.0 == name })[0].1
+    }
+    let wx = x_of("Willow")
+    for other in ["Maple", "Cedar", "Cloud"] {
+      let ox = x_of(other)
+      if (ox - wx).abs() > 0.5 {
+        panic(tag + ": name x mismatch for " + other + ": " + ox.to_string() + " vs Willow " + wx.to_string())
+      }
+    }
+    // Exit via header Cancel -> Add returns and dock disappears.
+    t.click(.Button, label=cancel_label)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label=add_label) is Option::None {
+      panic(tag + ": add button must reappear after Cancel")
+    }
+    if t.query(.Button, label=edit_label) is Some(_) {
+      panic(tag + ": dock must close after Cancel")
+    }
+    if !t.audit().is_empty() {
+      panic(tag + ": audit failed: " + t.audit().join(" | "))
+    }
+    sfbase::reset()
+  }
+}
+
+test "stations list multi-select handles hidden selection, offline/console_only/rig taps, Esc, reasons, folders, and non-Comma corners" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  // 1) Folder view filtering hides empty folders; multi-select keeps checkbox outside mark with 0 audit errors in Comma & own looks
+  for comma in [true, false] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let rows = codec::Json::Array([
+      settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("labels", settings::obj([("gpu", settings::str("true"))]))]),
+      settings::obj([("station", settings::str("ws1/st2")), ("id", settings::str("st2")), ("name", settings::str("Maple")), ("online", codec::Json::True)]),
+      settings::obj([("station", settings::str("ws1/st3")), ("id", settings::str("st3")), ("name", settings::str("Cedar")), ("online", codec::Json::False)]),
+      settings::obj([("station", settings::str("ws1/st4")), ("id", settings::str("st4")), ("name", settings::str("Cloud")), ("online", codec::Json::True), ("consoleManaged", codec::Json::True), ("profileMode", settings::str("console_only"))]),
+    ])
+    let folders = settings::obj([
+      ("folders", codec::Json::Array([
+        settings::obj([("realm", settings::str("team")), ("id", settings::str("f1")), ("rank", settings::str("a")), ("folder", settings::str("")), ("name", settings::str("East")), ("note", settings::str("")), ("icon", settings::str(""))]),
+        settings::obj([("realm", settings::str("team")), ("id", settings::str("f2")), ("rank", settings::str("b")), ("folder", settings::str("")), ("name", settings::str("West")), ("note", settings::str("")), ("icon", settings::str(""))]),
+      ])),
+      ("items", codec::Json::Array([
+        settings::obj([("realm", settings::str("team")), ("id", settings::str("i1")), ("rank", settings::str("a")), ("folder", settings::str("f1")), ("station", settings::str("st1"))]),
+        settings::obj([("realm", settings::str("team")), ("id", settings::str("i2")), ("rank", settings::str("b")), ("folder", settings::str("f2")), ("station", settings::str("st2"))]),
+      ])),
+    ])
+    let said : Array[String] = []
+    let src = sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "stations" => Some(rows)
+        "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+        "rigs" => Some(settings::obj([("rigs", codec::Json::Array([]))]))
+        "devices" => Some(settings::obj([("devices", codec::Json::Array([]))]))
+        "wsRecords" => Some(folders)
+        _ => Option::None
+      }
+    })
+    let core = settings::Core::{ ..sfbase::settings_core(src, rig_workspace), say: fn(s) { said.push(s) } }
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2, corners_held=true)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(p) {
+        p.grow(.Is(1.0)) |> ignore
+        sf::look_lent(p, sf::look_for(390.0))
+        p.box(fn(q) {
+          q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+          stations_list_node(q, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 390.0 }, src=src)
+        }) |> ignore
+      }) |> ignore
+      sf::presented_nodes(root)
+    }, around=fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c); sf::presented(c) })
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    // Filter by gpu -> empty folder "West" must be hidden
+    t.tap_text("gpu")
+    t.run_for(ui::move_most_ms)
+    let fwords = collections::arr_map(t.words(), fn(w) { w.0 })
+    if fwords.contains("West") { panic("empty folder West must be hidden while filtering") }
+    if !fwords.contains("East") { panic("matching folder East must remain visible") }
+    // Back to all, enter multi-select -> audit & corners_held clean
+    t.tap_text(sf::t("web-pages.labels.filterAll"))
+    t.run_for(ui::move_most_ms)
+    t.tap_text(sf::t("web-main.newChat.multiSelect"))
+    t.run_for(ui::move_most_ms)
+    // Clicking checkbox directly on online, offline, and console_only rows inside folder view
+    let willow_row = t.get(.Checkbox, label="Willow")
+    t.tap(willow_row.rect.0 + 10.0, willow_row.rect.1 + 16.0)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Checkbox, label="Willow").check != Some(view::Check::On) {
+      panic("direct tap on folder checkbox must toggle Willow On")
+    }
+    let cedar_row = t.get(.Button, label="Cedar")
+    t.tap(cedar_row.rect.0 + 10.0, cedar_row.rect.1 + 16.0)
+    t.run_for(ui::move_most_ms)
+    if !said.join(" ").contains(sf::t("web-pages.labels.offline", args=[("name", "Cedar")])) {
+      panic("expected offline label toast on folder checkbox tap, got: " + said.join(" | "))
+    }
+    let cloud_row = t.get(.Button, label="Cloud")
+    t.tap(cloud_row.rect.0 + 10.0, cloud_row.rect.1 + 16.0)
+    t.run_for(ui::move_most_ms)
+    if !said.join(" ").contains(sf::t("web-pages.labels.consoleOnly")) {
+      panic("expected console_only toast in multi-select")
+    }
+    let audit = t.audit()
+    if !audit.is_empty() {
+      panic("folder multi-select audit failed (comma=" + comma.to_string() + "): " + audit.join(" | "))
+    }
+    // Untick Willow, select Maple, filter by gpu -> 0 visible selected, dock stays visible with disabled Labels button
+    t.tap_text("Willow")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Maple")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("gpu")
+    t.run_for(ui::move_most_ms)
+    let h0 = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+    if !h0.contains(sf::t("web-pages.labels.selectedStations", args=[("n", "0")])) {
+      panic("dock must stay visible showing 0 selected when all selected are hidden, got: " + h0)
+    }
+    if !h0.contains(sf::t("web-pages.labels.selectedHidden", args=[("n", "1")])) {
+      panic("dock must warn about 1 hidden selected station, got: " + h0)
+    }
+    if !t.get(.Button, label=sf::t("web-pages.labels.editAction")).disabled {
+      panic("Edit labels button must be disabled when 0 visible selected")
+    }
+    // Clear filter, select Willow too, filter by gpu -> 1 visible + 1 hidden
+    t.tap_text(sf::t("web-pages.labels.filterAll"))
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Willow")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("gpu")
+    t.run_for(ui::move_most_ms)
+    let hwords = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+    if !hwords.contains(sf::t("web-pages.labels.selectedStations", args=[("n", "1")])) {
+      panic("dock must count only visible selected station (1), got: " + hwords)
+    }
+    if !hwords.contains(sf::t("web-pages.labels.selectedHidden", args=[("n", "1")])) {
+      panic("dock must warn about 1 hidden selected station, got: " + hwords)
+    }
+    // Esc exits multi-select
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if collections::arr_map(t.words(), fn(w) { w.0 }).contains(sf::t("common.cancel")) {
+      panic("Esc must exit multi-select")
+    }
+  }
+  sf::set_comma_look(true)
+  sfbase::reset()
+
+  // 2) Standard card view non-Comma corners_held=true + offline/rig tap + Esc + batch failure reasons
+  let std_rows = codec::Json::Array([
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("labels", settings::obj([("gpu", settings::str("true"))]))]),
+    settings::obj([("station", settings::str("ws1/st2")), ("id", settings::str("st2")), ("name", settings::str("Maple")), ("online", codec::Json::True)]),
+    settings::obj([("station", settings::str("ws1/st3")), ("id", settings::str("st3")), ("name", settings::str("Cedar")), ("online", codec::Json::False)]),
+  ])
+  let std_said : Array[String] = []
+  let src2 = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(std_rows)
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    let addr = settings::text(Some(params), "station")
+    if name == "scheduling.station" {
+      if addr == "ws1/st2" {
+        done(Ok(settings::obj([("supported", codec::Json::False), ("canEdit", codec::Json::False)])))
+      } else {
+        done(Ok(settings::obj([("supported", codec::Json::True), ("canEdit", codec::Json::True), ("scheduling", settings::obj([("labels", codec::Json::Null)]))])))
+      }
+    } else if name == "scheduling.setStation" {
+      done(Ok(settings::obj([("supported", codec::Json::True)])))
+    } else {
+      done(Err(settings::obj([("message", settings::str("unexpected"))])))
+    }
+  })
+  sf::set_comma_look(false)
+  let core2 = settings::Core::{ ..sfbase::settings_core(src2, rig_workspace), say: fn(s) { std_said.push(s) } }
+  let here2 = fn() { settings::here_of(core2, rig_workspace.id, rig_workspace.name) }
+  let t_own = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2, corners_held=true)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      p.grow(.Is(1.0)) |> ignore
+      sf::look_lent(p, sf::look_for(390.0))
+      p.box(fn(q) {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        stations_list_node(q, core2, here2, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 390.0 })
+      }) |> ignore
+    }) |> ignore
+    sf::presented_nodes(root)
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c); sf::presented(c) })
+  })
+  t_own.draw()
+  t_own.run_for(ui::move_most_ms)
+  t_own.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t_own.run_for(ui::move_most_ms)
+  if !t_own.audit().is_empty() { panic("own-look phone multi-select audit failed: " + t_own.audit().join(" | ")) }
+  t_own.tap_text("Willow")
+  t_own.tap_text("Maple")
+  t_own.run_for(ui::move_most_ms)
+  if t_own.get(.Checkbox, label="Willow").check != Some(view::Check::On) { panic("a11y Checkbox Willow must be On") }
+  t_own.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t_own.run_for(ui::move_most_ms)
+  t_own.click(.TextField, label=sf::t("web-pages.labels.search"))
+  t_own.type_text("env=prod")
+  t_own.key(ui::key_enter)
+  t_own.run_for(ui::move_most_ms)
+  t_own.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "2")]))
+  t_own.run_for(ui::move_most_ms)
+  if !std_said.join(" ").contains(sf::t("web-pages.labels.reason.upgrade")) {
+    panic("batch partial failure must include reason.upgrade, got: " + std_said.join(" | "))
+  }
+  // Picker must stay open with pending edits retained for the failed station (P2-4)
+  if t_own.query(.Button, label=sf::t("web-pages.labels.undo")) is Option::None {
+    panic("batch partial failure must keep picker open with pending edits")
+  }
+  if t_own.query(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])) is Option::None {
+    panic("batch partial failure must keep Apply (1) for remaining failed station")
+  }
+  sf::set_comma_look(true)
+  sfbase::reset()
+}
+
+test "station label picker falls back cleanly to read-only note for unsupported and local-only stations" {
+  sf::set_words(sfbase::fill)
+  for item in [(false, false, "web-pages.labels.upgrade"), (true, false, "web-pages.labels.local")] {
+    let (supported, can_edit, want_key) = item
+    let raw = str_rich_station_raw(with_disabled_runtimes=false)
+    let snap = match core_bus::view_read("station", raw) { Some(core_bus::TypedView::Station(sv)) => sv; _ => panic("rich station") }
+    let head = codec::Json::String("view ro")
+    let was = sfbase::chats_typed_lookup.v
+    let calls : Array[(String, codec::Json)] = []
+    sfbase::chats_typed_lookup.v = fn(v) {
+      if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+    }
+    let t = str_station_tester("settings", head, calls, reply=fn(name, _) {
+      if name == "scheduling.station" {
+        Some(Ok(settings::obj([
+          ("supported", if supported { codec::Json::True } else { codec::Json::False }),
+          ("canEdit", if can_edit { codec::Json::True } else { codec::Json::False }),
+          ("scheduling", settings::obj([("labels", settings::obj([("tier", settings::str("gpu"))]))])),
+        ])))
+      } else {
+        Option::None
+      }
+    })
+    t.click(.Button, label="tier: gpu")
+    t.run_for(ui::move_most_ms)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+    if !words.contains(sf::t(want_key)) { panic("expected read-only note " + want_key + ", got: " + words) }
+    if t.query(.Button, label=sf::t("web-pages.labels.applyPlain")) is Some(_) { panic("read-only picker must hide apply") }
+    sfbase::chats_typed_lookup.v = was
+    sfbase::reset()
+  }
+}
+
+test "non-manager sees read-only station header label pills without + button" {
+  sf::set_words(sfbase::fill)
+  let raw = str_rich_station_raw(with_disabled_runtimes=false)
+  let snap = match core_bus::view_read("station", raw) { Some(core_bus::TypedView::Station(sv)) => sv; _ => panic("rich station") }
+  let head = codec::Json::String("view mem")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+  }
+  let t = setting_tester(.Station("ws1/st1"), 1280.0, platform=0, h=800.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "station" {
+          sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
+        } else if name == "workspace" {
+          sfbase::Topic::{ value: Some(settings::obj([("role", settings::str("member"))])), error: Option::None, version: 1 }
+        } else {
+          (s.topic_read)(name, params)
+        }
+      },
+    }
+  })
+  if t.query(.Button, label="tier: gpu") is Some(_) { panic("non-manager label pill must not be clickable") }
+  if t.query(.Button, label=sf::t("web-pages.labels.add")) is Some(_) || t.query(.Button, label=sf::t("web-pages.labels.addTag")) is Some(_) {
+    panic("non-manager must not see add label button")
+  }
+  sfbase::chats_typed_lookup.v = was
+  sfbase::reset()
+}
+
+test "console_only manager sees read-only station header label pills without + button" {
+  sf::set_words(sfbase::fill)
+  let raw = str_rich_station_raw(with_disabled_runtimes=false)
+  let base_snap = match core_bus::view_read("station", raw) { Some(core_bus::TypedView::Station(sv)) => sv; _ => panic("rich station") }
+  let snap = core_bus::TypedStationView::{ ..base_snap, profile_mode: Some("console_only") }
+  let head = codec::Json::String("view console_only")
+  let was = sfbase::chats_typed_lookup.v
+  let calls : Array[(String, codec::Json)] = []
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+  }
+  let t = str_station_tester("settings", head, calls)
+  if t.query(.Button, label="tier: gpu") is Some(_) { panic("console_only station label pill must not be clickable") }
+  if t.query(.Button, label=sf::t("web-pages.labels.add")) is Some(_) || t.query(.Button, label=sf::t("web-pages.labels.addTag")) is Some(_) {
+    panic("console_only station must not see add label button")
+  }
+  sfbase::chats_typed_lookup.v = was
+  sfbase::reset()
+}
+
+test "stations list resets label filter and multi-select state when workspace changes" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let ws_sig = signals::signal("ws1")
+  let st_ws1 = codec::Json::Array([
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("labels", settings::obj([("gpu", settings::str("true"))]))]),
+    settings::obj([("station", settings::str("ws1/st2")), ("id", settings::str("st2")), ("name", settings::str("Maple")), ("online", codec::Json::True)]),
+  ])
+  let st_ws2 = codec::Json::Array([
+    settings::obj([("station", settings::str("ws2/st9")), ("id", settings::str("st9")), ("name", settings::str("Birch")), ("online", codec::Json::True), ("labels", settings::obj([("gpu", settings::str("true"))]))]),
+    settings::obj([("station", settings::str("ws2/st8")), ("id", settings::str("st8")), ("name", settings::str("Pine")), ("online", codec::Json::True)]),
+  ])
+  let src = sfbase::made_source(topic=fn(name, params) {
+    let sc = settings::text(Some(codec::Json::Object(params)), "scope")
+    match name {
+      "stations" => Some(if sc == "ws2" { st_ws2 } else { st_ws1 })
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() {
+    settings::here_of(core, ws_sig.get(), "Star")
+  }
+  let t = station_part_tester(fn(p) {
+    stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=800.0, platform=0)
+  t.tap_text("gpu")
+  t.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow")
+  t.run_for(ui::move_most_ms)
+  let before_ws = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !before_ws.contains(sf::t("web-pages.labels.selectedStations", args=[("n", "1")])) { panic("expected 1 selected before workspace switch") }
+  ws_sig.set("ws2")
+  t.run_for(ui::move_most_ms)
+  let after_ws = collections::arr_map(t.words(), fn(w) { w.0 })
+  if !after_ws.contains("Pine") || !after_ws.contains("Birch") { panic("workspace switch must clear label filter") }
+  if after_ws.join(" ").contains(sf::t("web-pages.labels.selectedStations", args=[("n", "1")])) { panic("workspace switch must clear multi-select dock") }
+  if after_ws.contains(sf::t("common.cancel")) { panic("workspace switch must exit multi-select mode") }
+  sfbase::reset()
+}
+
+fn r3_st(id : String, name : String, labels : Array[(String, String)]) -> codec::Json {
+  let kv : Array[(String, codec::Json)] = []
+  for p in labels { kv.push((p.0, settings::str(p.1))) }
+  settings::obj([
+    ("station", settings::str("ws1/" + id)),
+    ("id", settings::str(id)),
+    ("name", settings::str(name)),
+    ("online", codec::Json::True),
+    ("labels", settings::obj(kv)),
+  ])
+}
+
+fn r3_read_reply(labels : Array[(String, String)]) -> codec::Json {
+  let kv : Array[(String, codec::Json)] = []
+  for p in labels { kv.push((p.0, settings::str(p.1))) }
+  settings::obj([
+    ("supported", codec::Json::True),
+    ("canEdit", codec::Json::True),
+    ("scheduling", settings::obj([("labels", settings::obj(kv)), ("other", settings::str("keep-field"))])),
+  ])
+}
+
+test "station batch picker locks draft during pending save and retries failed target cleanly" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  let rows = signals::signal(codec::Json::Array([r3_st("st1", "Willow", [("gpu", "true")]), r3_st("st2", "Maple", [("gpu", "true")])]))
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let writes : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows.get())
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    if name == "scheduling.setStation" { writes.push(settings::text(Some(params), "station")) }
+    answers.push(done)
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = station_part_tester(fn(p) {
+    stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=900.0, platform=0)
+  t.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow")
+  t.tap_text("Maple")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label=sf::t("web-pages.labels.search"))
+  t.type_text("env=prod")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "2")]))
+  t.run_for(ui::move_most_ms)
+  if !t.get(.Button, label="prod").disabled { panic("label rows must be disabled while saving") }
+  let undo_btn = t.get(.Button, label=sf::t("web-pages.labels.undo"))
+  t.tap(undo_btn.rect.0 + undo_btn.rect.2 / 2.0, undo_btn.rect.1 + undo_btn.rect.3 / 2.0)
+  let prod_btn = t.get(.Button, label="prod")
+  t.tap(prod_btn.rect.0 + prod_btn.rect.2 / 2.0, prod_btn.rect.1 + prod_btn.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-pages.labels.undo")) is Option::None { panic("tapping locked undo/row must not clear draft") }
+  if t.query(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "2")])) is Option::None { panic("tapping undo while saving must keep draft count at 2") }
+  (answers[0])(Ok(r3_read_reply([("gpu", "true")])))
+  (answers[1])(Ok(r3_read_reply([("gpu", "true")])))
+  t.run_for(ui::move_most_ms)
+  (answers[2])(Ok(settings::obj([("supported", codec::Json::True)])))
+  (answers[3])(Err(settings::obj([("message", settings::str("disk is full on Maple"))])))
+  t.run_for(ui::move_most_ms)
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !words.contains("disk is full on Maple") { panic("missing failure reason: " + words) }
+  if t.get(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])).disabled { panic("retry Apply (1) must be enabled") }
+  if writes != ["ws1/st1", "ws1/st2"] { panic("unexpected first-round writes: " + writes.join(",")) }
+  t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+  t.run_for(ui::move_most_ms)
+  (answers[4])(Ok(r3_read_reply([("gpu", "true")])))
+  t.run_for(ui::move_most_ms)
+  (answers[5])(Ok(settings::obj([("supported", codec::Json::True)])))
+  t.run_for(ui::move_most_ms)
+  if writes != ["ws1/st1", "ws1/st2", "ws1/st2"] { panic("expected retry to write only Maple: " + writes.join(",")) }
+  sfbase::reset()
+}
+
+test "station batch picker holds drifted station for confirmation, updates live count, and retries unknown reads" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  // Case A: Willow has no env, Maple cached prod but authoritative read returns qa -> no silent write to Maple.
+  let writes_a : Array[String] = []
+  let rows_a = signals::signal(codec::Json::Array([r3_st("st1", "Willow", [("gpu", "true")]), r3_st("st2", "Maple", [("env", "prod")])]))
+  let src_a = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows_a.get())
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    let addr = settings::text(Some(params), "station")
+    if name == "scheduling.station" {
+      if addr == "ws1/st1" { done(Ok(r3_read_reply([("gpu", "true")]))) } else { done(Ok(r3_read_reply([("env", "qa")]))) }
+    } else if name == "scheduling.setStation" {
+      writes_a.push(addr)
+      done(Ok(settings::obj([("supported", codec::Json::True)])))
+    }
+  })
+  let core_a = sfbase::settings_core(src_a, rig_workspace)
+  let here_a = fn() { settings::here_of(core_a, rig_workspace.id, rig_workspace.name) }
+  let t_a = station_part_tester(fn(p) {
+    stations_list_node(p, core_a, here_a, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=900.0, platform=0)
+  t_a.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t_a.run_for(ui::move_most_ms)
+  t_a.tap_text("Willow")
+  t_a.tap_text("Maple")
+  t_a.run_for(ui::move_most_ms)
+  t_a.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t_a.run_for(ui::move_most_ms)
+  t_a.click(.Button, label="prod")
+  t_a.run_for(ui::move_most_ms)
+  t_a.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+  t_a.run_for(ui::move_most_ms)
+  if writes_a != ["ws1/st1"] { panic("drifted Maple must not be written without confirmation: " + writes_a.join(",")) }
+  let drifted_words = collections::arr_map(t_a.words(), fn(w) { w.0 }).join(" ")
+  if !drifted_words.contains("qa") { panic("picker must refresh authoritative qa label: " + drifted_words) }
+  if !drifted_words.contains(sf::t("web-pages.labels.batchDrifted", args=[("names", "Maple")])) { panic("missing batchDrifted notice: " + drifted_words) }
+  t_a.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+  t_a.run_for(ui::move_most_ms)
+  if writes_a != ["ws1/st1", "ws1/st2"] { panic("second Apply must write only Maple: " + writes_a.join(",")) }
+  // Case B: Live list push updates Apply (1) -> Apply (2) before clicking Apply.
+  let rows_b = signals::signal(codec::Json::Array([r3_st("st1", "Willow", [("gpu", "true")]), r3_st("st2", "Maple", [("env", "prod")])]))
+  let src_b = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows_b.get())
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  })
+  let core_b = sfbase::settings_core(src_b, rig_workspace)
+  let here_b = fn() { settings::here_of(core_b, rig_workspace.id, rig_workspace.name) }
+  let t_b = station_part_tester(fn(p) {
+    stations_list_node(p, core_b, here_b, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=900.0, platform=0)
+  t_b.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t_b.run_for(ui::move_most_ms)
+  t_b.tap_text("Willow")
+  t_b.tap_text("Maple")
+  t_b.run_for(ui::move_most_ms)
+  t_b.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t_b.run_for(ui::move_most_ms)
+  t_b.click(.Button, label="prod")
+  t_b.run_for(ui::move_most_ms)
+  if t_b.query(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])) is Option::None { panic("expected Apply (1) before live push") }
+  rows_b.set(codec::Json::Array([r3_st("st1", "Willow", [("gpu", "true")]), r3_st("st2", "Maple", [("env", "qa")])]))
+  t_b.run_for(ui::move_most_ms)
+  if t_b.query(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "2")])) is Option::None { panic("expected live Apply (2) after Maple drifted to qa") }
+  // Case C: Failed read keeps Maple retryable via unknown_addrs even though cached label matches.
+  let once_fail = signals::ref_new(false)
+  let writes_c : Array[String] = []
+  let rows_c = signals::signal(codec::Json::Array([r3_st("st1", "Willow", [("gpu", "true")]), r3_st("st2", "Maple", [("env", "prod")])]))
+  let src_c = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows_c.get())
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    let addr = settings::text(Some(params), "station")
+    if name == "scheduling.station" {
+      if addr == "ws1/st2" && !once_fail.v {
+        once_fail.v = true
+        done(Err(settings::obj([("message", settings::str("timeout reading Maple"))])))
+      } else {
+        done(Ok(r3_read_reply(if addr == "ws1/st1" { [("gpu", "true")] } else { [("env", "qa")] })))
+      }
+    } else if name == "scheduling.setStation" {
+      writes_c.push(addr)
+      done(Ok(settings::obj([("supported", codec::Json::True)])))
+    }
+  })
+  let core_c = sfbase::settings_core(src_c, rig_workspace)
+  let here_c = fn() { settings::here_of(core_c, rig_workspace.id, rig_workspace.name) }
+  let t_c = station_part_tester(fn(p) {
+    stations_list_node(p, core_c, here_c, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=900.0, platform=0)
+  t_c.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t_c.run_for(ui::move_most_ms)
+  t_c.tap_text("Willow")
+  t_c.tap_text("Maple")
+  t_c.run_for(ui::move_most_ms)
+  t_c.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t_c.run_for(ui::move_most_ms)
+  t_c.click(.Button, label="prod")
+  t_c.run_for(ui::move_most_ms)
+  t_c.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+  t_c.run_for(ui::move_most_ms)
+  if t_c.get(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])).disabled { panic("unknown read failure must keep Apply (1) enabled for retry") }
+  t_c.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+  t_c.run_for(ui::move_most_ms)
+  if writes_c != ["ws1/st1", "ws1/st2"] { panic("expected retry after read failure to write Maple: " + writes_c.join(",")) }
+  sfbase::reset()
+}
+
+test "station label picker shows 64-label cap live and recovers when one tag is removed" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  let many : Array[(String, String)] = []
+  for i in 0..<64 { many.push(("k\{i}", "true")) }
+  let rows = codec::Json::Array([r3_st("st1", "Willow", many)])
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows)
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, _, done) {
+    if name == "scheduling.station" { done(Ok(r3_read_reply(many))) }
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = station_part_tester(fn(p) {
+    stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=1150.0, platform=0)
+  t.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label=sf::t("web-pages.labels.search"))
+  t.type_text("env=prod")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  if t.rect_of(sf::t("web-pages.labels.limit")) is Option::None { panic("expected live 64-label limit warning") }
+  if !t.get(.Button, label=sf::t("web-pages.labels.applyPlain")).disabled { panic("Apply must stay disabled at 65 labels") }
+  t.click(.Button, label="k0")
+  t.run_for(ui::move_most_ms)
+  if t.rect_of(sf::t("web-pages.labels.limit")) is Some(_) { panic("limit warning must clear after removing k0") }
+  if t.get(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])).disabled { panic("Apply (1) must enable after removing k0") }
+  sfbase::reset()
+}
+
+test "folder root ungrouped station/rig and non-comma desktop clear key hold corner rules" {
+  let cases : Array[(Bool, Double)] = [(true, 1280.0), (true, 720.0), (false, 1280.0)]
+  for c in cases {
+    let (comma, w) = c
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_comma_look(comma)
+    sf::set_words(sfbase::fill)
+    let rows = codec::Json::Array([r3_st("st1", "Willow", [("gpu", "true")]), r3_st("st2", "Birch", [])])
+    let records = settings::obj([
+      ("folders", codec::Json::Array([
+        settings::obj([("realm", settings::str("team")), ("id", settings::str("f1")), ("rank", settings::str("a")), ("folder", settings::str("")), ("name", settings::str("主力开发")), ("note", settings::str("")), ("icon", settings::str(""))]),
+      ])),
+      ("items", codec::Json::Array([
+        settings::obj([("realm", settings::str("team")), ("id", settings::str("i1")), ("rank", settings::str("a")), ("folder", settings::str("f1")), ("station", settings::str("st1"))]),
+      ])),
+    ])
+    let rigs = codec::Json::Array([settings::obj([("id", settings::str("rg1")), ("name", settings::str("Rigel")), ("reached", codec::Json::True), ("vouched", codec::Json::True)])])
+    let src = sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "stations" => Some(rows)
+        "wsRecords" => Some(records)
+        "rigs" => Some(settings::obj([("rigs", rigs)]))
+        "workspace" => Some(settings::obj([("role", settings::str("owner")), ("rigs", rigs)]))
+        _ => Option::None
+      }
+    })
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let t = ui::Tester::new(fn(_) { }, w=w, h=900.0, platform=0, corners_held=true)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(p) {
+        p.grow(.Is(1.0)) |> ignore
+        sf::look_lent(p, sf::look_for(w))
+        p.box(fn(q) {
+          q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+          stations_list_node(q, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { w }, src=src)
+        }) |> ignore
+      }) |> ignore
+      sf::presented_nodes(root)
+    }, around=fn(cx) {
+      sf::begin(cx) |> ignore
+      cx.with_theme(sf::ui_theme(), fn() { ui::old_views_here(cx); sf::presented(cx) })
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    for label in ["主力开发", "Willow", "Birch", "Rigel"] {
+      if t.rect_of(label) is Option::None { panic("folder view missing expected row " + label + " comma=\{comma} w=\{w}") }
+    }
+    t.tap_text(sf::t("web-main.newChat.multiSelect"))
+    t.run_for(ui::move_most_ms)
+    let f = t.audit()
+    if !f.is_empty() { panic("root folder corner audit failed comma=\{comma} w=\{w}: " + f.join(" ;; ")) }
+    if !comma {
+      t.tap_text("Willow")
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+      t.run_for(ui::move_most_ms)
+      t.click(.TextField, label=sf::t("web-pages.labels.search"))
+      t.type_text("env=prod")
+      t.run_for(ui::move_most_ms)
+    }
+  }
+  sf::set_comma_look(true)
+  sfbase::reset()
+}
+
+test "station batch picker never writes hidden stations and keeps hidden selection" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  let willow = r3_st("st1", "Willow", [("gpu", "true"), ("env", "prod")])
+  let maple = r3_st("st2", "Maple", [("gpu", "true"), ("env", "qa")])
+  let rows = signals::signal(codec::Json::Array([willow, maple]))
+  let writes : Array[String] = []
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let read_addrs : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows.get())
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    let addr = settings::text(Some(params), "station")
+    if name == "scheduling.station" {
+      read_addrs.push(addr)
+      answers.push(done)
+    } else if name == "scheduling.setStation" {
+      writes.push(addr)
+      done(Ok(settings::obj([("supported", codec::Json::True)])))
+    }
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = station_part_tester(fn(p) {
+    stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=900.0, platform=0)
+  t.tap_text("gpu")
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.newChat.multiSelect"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow")
+  t.tap_text("Maple")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="prod")
+  t.run_for(ui::move_most_ms)
+  // Hide Maple before pressing Apply -> Apply(1) must vanish and zero writes happen.
+  rows.set(codec::Json::Array([willow, r3_st("st2", "Maple", [("env", "qa")])]))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])) is Some(_) {
+    panic("hidden Maple must not keep Apply (1) enabled")
+  }
+  if !writes.is_empty() { panic("hidden Maple must never be written") }
+  // Bring Maple back, press Apply(1), then hide Maple mid-read -> still zero writes and selection preserved.
+  rows.set(codec::Json::Array([willow, maple]))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+  t.run_for(ui::move_most_ms)
+  rows.set(codec::Json::Array([willow, r3_st("st2", "Maple", [("env", "qa")])]))
+  t.run_for(ui::move_most_ms)
+  for i in 0..<answers.length() {
+    let pairs = if read_addrs[i] == "ws1/st2" { [("env", "qa")] } else { [("gpu", "true"), ("env", "prod")] }
+    (answers[i])(Ok(r3_read_reply(pairs)))
+    t.run_for(ui::move_most_ms)
+  }
+  if !writes.is_empty() { panic("Maple hidden during pre-read must never be written: " + writes.join(",")) }
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !words.contains(sf::t("web-pages.labels.selectedHidden", args=[("n", "1")])) {
+    panic("hidden Maple selection must remain preserved: " + words)
+  }
+  sfbase::reset()
+}
+
+test "station label share impact excludes over-limit targets and fresh snapshot yields to newer push" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  // P2-2: Willow is Pine's host; Maple is already at 64 labels, so adding env=prod affects 0 gained accounts.
+  let many : Array[(String, String)] = []
+  for i in 0..<64 { many.push(("k\{i}", "true")) }
+  let willow_sh = ShareStation::{
+    id: "st1",
+    station: "ws1/st1",
+    name: "Willow",
+    online: true,
+    joined: false,
+    accept_auto_chats: false,
+    console_only: false,
+    unprotected: false,
+    too_old: false,
+    can_protect: false,
+    labels: [("gpu", "true")],
+    egress_group: "",
+  }
+  let maple_sh = ShareStation::{ ..willow_sh, id: "st2", station: "ws1/st2", name: "Maple", labels: many }
+  let sel = settings::obj([("matchLabels", settings::obj([("env", settings::str("prod"))]))])
+  let pine = ProfileRow::{ ..no_profile_row, id: "p1", key: "k1", name: "Pine", station: "ws1/st1", share_selector: Some(sel) }
+  let (gained, lost) = station_label_share_impact([willow_sh, maple_sh], [("env", "prod")], [], [pine])
+  if !gained.is_empty() || !lost.is_empty() {
+    panic("over-limit Maple must not be counted in share impact: " + gained.join(",") + " / " + lost.join(","))
+  }
+  // P2-1: Once authoritative read records live_at_read=prod, a newer live push (prod, zone=north) supersedes it.
+  let live = signals::signal_by([StationLabelTarget::{ address: "ws1/st2", id: "st2", name: "Maple", labels: [("env", "prod")], egress_group: "", console_only: false }], same=fn(_, _) { false })
+  let src = sfbase::made_source(topic=fn(_, _) { Option::None }, call=fn(name, _, done) {
+    if name == "scheduling.station" {
+      done(Ok(r3_read_reply([("env", "qa")])))
+    }
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let t = station_part_tester(fn(_) { }, w=1280.0, h=900.0, platform=0)
+  open_station_labels_picker(core, fn() { live.get() }, fn() { [("env", "prod")] }, fn() { [pine] }, direct=true)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="prod")
+  t.run_for(ui::move_most_ms)
+  let before = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !before.contains("Pine") || !before.contains(sf::t("web-pages.labels.apply", args=[("n", "1")])) {
+    panic("expected initial authoritative qa read to show Pine and Apply (1): " + before)
+  }
+  live.set([StationLabelTarget::{ address: "ws1/st2", id: "st2", name: "Maple", labels: [("env", "prod"), ("zone", "north")], egress_group: "", console_only: false }])
+  t.run_for(ui::move_most_ms)
+  let after = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if after.contains("Pine") || after.contains(sf::t("web-pages.labels.apply", args=[("n", "1")])) {
+    panic("newer live prod push must supersede stale read: " + after)
+  }
+  sfbase::reset()
+}
+
+test "station batch picker invalidates first pre-read when labels change before peer finishes" {
+  let run_case = fn(same_env : Bool) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_comma_look(true)
+    sf::set_words(sfbase::fill)
+    let first_old = if same_env { [("gpu", "true"), ("zone", "west"), ("env", "prod")] } else { [("gpu", "true"), ("zone", "west")] }
+    let first_new = if same_env { [("gpu", "true"), ("zone", "north"), ("env", "qa")] } else { [("gpu", "true"), ("zone", "north")] }
+    let willow = r3_st("st1", "Willow", first_old)
+    let maple = r3_st("st2", "Maple", [("gpu", "true")])
+    let rows = signals::signal(codec::Json::Array([willow, maple]))
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let writes : Array[(String, codec::Json)] = []
+    let src = sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "stations" => Some(rows.get())
+        "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+        _ => Option::None
+      }
+    }, call=fn(name, params, done) {
+      if name == "scheduling.station" {
+        answers.push(done)
+      } else if name == "scheduling.setStation" {
+        writes.push((settings::text(Some(params), "station"), params))
+        done(Ok(settings::obj([("supported", codec::Json::True)])))
+      }
+    })
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let t = station_part_tester(fn(p) {
+      stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+    }, w=1280.0, h=900.0, platform=0)
+    t.tap_text(sf::t("web-main.newChat.multiSelect"))
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Willow")
+    t.tap_text("Maple")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("web-pages.labels.editAction"))
+    t.run_for(ui::move_most_ms)
+    if same_env {
+      t.click(.Button, label="prod")
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+    } else {
+      t.click(.TextField, label=sf::t("web-pages.labels.search"))
+      t.type_text("env=prod")
+      t.key(ui::key_enter)
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "2")]))
+    }
+    t.run_for(ui::move_most_ms)
+    // Return Willow first, push a newer label update on Willow, then return Maple.
+    (answers[0])(Ok(r3_read_reply(first_old)))
+    t.run_for(ui::move_most_ms)
+    rows.set(codec::Json::Array([r3_st("st1", "Willow", first_new), maple]))
+    t.run_for(ui::move_most_ms)
+    (answers[1])(Ok(r3_read_reply([("gpu", "true")])))
+    t.run_for(ui::move_most_ms)
+    for w in writes {
+      if w.0 == "ws1/st1" { panic("stale Willow read must not be written, same_env=\{same_env}") }
+    }
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+    if words.contains(sf::t("web-main.newChat.multiSelect")) {
+      panic("invalidated Willow must stay selected for re-confirmation, same_env=\{same_env}: " + words)
+    }
+  }
+  run_case(false)
+  run_case(true)
+  sfbase::reset()
+}
+
+test "stations list right-click label editor skips station hidden by filter" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  let willow = r3_st("st1", "Willow", [("gpu", "true")])
+  let maple = r3_st("st2", "Maple", [("gpu", "true")])
+  let rows = signals::signal(codec::Json::Array([willow, maple]))
+  let writes : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "stations" => Some(rows.get())
+      "workspace" => Some(settings::obj([("role", settings::str("owner"))]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    if name == "scheduling.station" {
+      done(Ok(r3_read_reply([("gpu", "true")])))
+    } else if name == "scheduling.setStation" {
+      writes.push(settings::text(Some(params), "station"))
+      done(Ok(settings::obj([("supported", codec::Json::True)])))
+    }
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = station_part_tester(fn(p) {
+    stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }, width=fn() { 1280.0 })
+  }, w=1280.0, h=900.0, platform=0)
+  t.tap_text("gpu")
+  t.run_for(ui::move_most_ms)
+  let pos = collections::arr_filter(t.words(), fn(w) { w.0 == "Maple" })[0]
+  t.right_click(pos.1 + 4.0, pos.2 + pos.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.labels.edit"))
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label=sf::t("web-pages.labels.search"))
+  t.type_text("env=prod")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  rows.set(codec::Json::Array([willow, r3_st("st2", "Maple", [("zone", "north")])]))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])) is Some(_) {
+    panic("hidden right-click target must disable Apply (1)")
+  }
+  if !writes.is_empty() { panic("hidden right-click target must not be written") }
+  sfbase::reset()
+}
+
+test "station label picker permanently invalidates authoritative read across ABA push" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  sf::set_words(sfbase::fill)
+  let initial = [("env", "prod"), ("gpu", "true")]
+  let live = signals::signal_by([StationLabelTarget::{ address: "ws1/st2", id: "st2", name: "Maple", labels: initial, egress_group: "", console_only: false }], same=fn(_, _) { false })
+  let sel = settings::obj([("matchLabels", settings::obj([("env", settings::str("prod"))]))])
+  let pine = ProfileRow::{ ..no_profile_row, id: "p1", key: "k1", name: "Pine", station: "ws1/st1", share_selector: Some(sel) }
+  let src = sfbase::made_source(topic=fn(_, _) { Option::None }, call=fn(name, _, done) {
+    if name == "scheduling.station" {
+      done(Ok(r3_read_reply([("env", "qa"), ("gpu", "true")])))
+    }
+  })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let t = station_part_tester(fn(_) { }, w=1280.0, h=900.0, platform=0)
+  open_station_labels_picker(core, fn() { live.get() }, fn() { [("env", "prod")] }, fn() { [pine] }, direct=true)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="prod")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_map(t.words(), fn(w) { w.0 }).join(" ").contains("Pine") {
+    panic("expected initial qa read to show Pine")
+  }
+  // Push A->B (add zone=north), then B->A (remove zone=north): stale qa read must never revive.
+  live.set([StationLabelTarget::{ address: "ws1/st2", id: "st2", name: "Maple", labels: [("env", "prod"), ("gpu", "true"), ("zone", "north")], egress_group: "", console_only: false }])
+  t.run_for(ui::move_most_ms)
+  live.set([StationLabelTarget::{ address: "ws1/st2", id: "st2", name: "Maple", labels: initial, egress_group: "", console_only: false }])
+  t.run_for(ui::move_most_ms)
+  let post = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if post.contains("Pine") || post.contains(sf::t("web-pages.labels.apply", args=[("n", "1")])) {
+    panic("ABA push must not revive stale qa read or Pine warning: " + post)
+  }
+  sfbase::reset()
+}
+
+test "station label picker guards in-flight reads against push, absence, egress change, and late opening replies" {
+  // Table-driven coverage for R6 read-validity invariants:
+  // 1) "push_in_flight": label push arrives after GET sent and before reply -> no stale overwrite.
+  // 2) "absence_return": station leaves scope and returns with identical labels -> old GET invalidated.
+  // 3) "egress_change": only egress_group changes mid-GET -> old GET invalidated, never reverts egressGroup.
+  // 4) "late_open_readonly": newer save preflight sees canEdit=false; late opening reply keeps read-only note.
+  // 5) "late_open_retry": save fails; late opening reply with draft already set does not disable Apply (1) retry.
+  let modes = ["push_in_flight", "absence_return", "egress_change", "late_open_readonly", "late_open_retry"]
+  for mode in modes {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_comma_look(true)
+    sf::set_words(sfbase::fill)
+    let is_late = mode == "late_open_readonly" || mode == "late_open_retry"
+    let base_pairs = if is_late { [("gpu", "true"), ("env", "qa")] } else { [("gpu", "true"), ("zone", "west")] }
+    let make_t = fn(pairs : Array[(String, String)], eg : String) {
+      StationLabelTarget::{ address: "ws1/st1", id: "st1", name: "Willow", labels: pairs, egress_group: eg, console_only: false }
+    }
+    let live = signals::signal_by([make_t(base_pairs, "edge-a")], same=fn(_, _) { false })
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let writes : Array[(String, String)] = []
+    let reply_with = fn(pairs : Array[(String, String)], eg : String, can_edit : Bool) {
+      let kv : Array[(String, codec::Json)] = []
+      for p in pairs { kv.push((p.0, settings::str(p.1))) }
+      settings::obj([
+        ("station", settings::str("ws1/st1")),
+        ("supported", codec::Json::True),
+        ("canEdit", if can_edit { codec::Json::True } else { codec::Json::False }),
+        ("scheduling", settings::obj([("labels", settings::obj(kv)), ("egressGroup", settings::str(eg))])),
+      ])
+    }
+    let src = sfbase::made_source(topic=fn(_, _) { Option::None }, call=fn(name, params, done) {
+      if name == "scheduling.setStation" {
+        let s = settings::field(Some(params), "scheduling")
+        writes.push((settings::text(settings::field(s, "labels"), "zone"), settings::text(s, "egressGroup")))
+      }
+      answers.push(done)
+    })
+    let core = sfbase::settings_core(src, rig_workspace)
+    let t = station_part_tester(fn(_) { }, w=1280.0, h=900.0, platform=0)
+    open_station_labels_picker(core, fn() { live.get() }, fn() { [("env", "prod")] }, fn() { [] }, direct=true)
+    t.run_for(ui::move_most_ms)
+    if !is_late {
+      (answers[0])(Ok(reply_with(base_pairs, "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label="prod")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
+    t.run_for(ui::move_most_ms)
+    if mode == "push_in_flight" {
+      live.set([make_t([("gpu", "true"), ("zone", "north")], "edge-a")])
+      t.run_for(ui::move_most_ms)
+      (answers[1])(Ok(reply_with(base_pairs, "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+      if !writes.is_empty() { panic("push_in_flight must reject stale preflight write") }
+    } else if mode == "absence_return" {
+      live.set([])
+      t.run_for(ui::move_most_ms)
+      live.set([make_t(base_pairs, "edge-a")])
+      t.run_for(ui::move_most_ms)
+      (answers[1])(Ok(reply_with([("gpu", "true"), ("zone", "north")], "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+      if !writes.is_empty() { panic("absence_return must invalidate old GET after returning") }
+    } else if mode == "egress_change" {
+      live.set([make_t(base_pairs, "edge-b")])
+      t.run_for(ui::move_most_ms)
+      (answers[1])(Ok(reply_with(base_pairs, "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+      if !writes.is_empty() { panic("egress_change must invalidate old GET before reverting egressGroup") }
+    } else if mode == "late_open_readonly" {
+      (answers[1])(Ok(reply_with(base_pairs, "edge-a", false)))
+      t.run_for(ui::move_most_ms)
+      (answers[0])(Ok(reply_with(base_pairs, "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+      let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+      if !words.contains(sf::t("web-pages.labels.local")) { panic("late opening reply cleared read-only note: " + words) }
+      if !writes.is_empty() { panic("late_open_readonly must not write") }
+    } else if mode == "late_open_retry" {
+      (answers[1])(Ok(reply_with(base_pairs, "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+      (answers[2])(Err(settings::obj([("message", settings::str("not saved"))])))
+      t.run_for(ui::move_most_ms)
+      (answers[0])(Ok(reply_with([("gpu", "true"), ("env", "prod")], "edge-a", true)))
+      t.run_for(ui::move_most_ms)
+      if t.get(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")])).disabled {
+        panic("late opening reply must not disable retry Apply (1)")
+      }
+    }
+  }
+  sfbase::reset()
 }

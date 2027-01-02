@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "signals"
 import "view"
 
 // A new chat in the pane: the pages' (sfpages new_chat_node) in the wide frame, which adds
@@ -65,11 +66,21 @@ fn new_drive_station(src : sfbase::Source, w : sfbase::Workspace) -> Option[Stri
 
 ///|
 /// The page as it becomes its chat: the chat opening without its agent's history beside it, the
-/// files open beside the page open beside the chat.
+/// files open beside the page open beside the chat, where they are beside the page: never gone to what its agent works
+/// in by themselves, while the person is at them.
 fn new_sent(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef) -> Unit {
   let files = new_files_open(src, w.id)
   side_ask(src, r, "clear", Option::None)
   if files {
+    let at = signals::untracked(fn() {
+      match ftab_place_of(w.id) {
+        Some(at) => Some(at)
+        None => collections::opt_map(new_drive_station(src, w), fn(station) { ftab_start(sfbase::dv_stations(src, w.id).0.unwrap_or([]), station) })
+      }
+    })
+    if at is Some(at) {
+      ftab_put(tabs_key(r), at)
+    }
     side_ask(src, r, "open", Some("files"))
   }
 }

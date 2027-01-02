@@ -22,7 +22,7 @@ fn runner_count(row : base_codec::Json, key : String) -> Option[Int64] {
 }
 
 /// `stillfail-runner --ps`'s table (`[{"pid","ppid","bytes","command"}]`, windows.ts `runnerProcessTable`): each
-/// process its own group (a job's group is its `stillfail-runner --job`, whose pid the job keeps as its pgid, and what
+/// process its own group (a job's group is its `stillfail-runner --job-log` or `--job`, whose pid the job keeps as its pgid, and what
 /// that one started under it); entries without a pid, a parent or bytes passed over; None for what is not such an array.
 pub fn parse_runner_ps(text : String) -> Option[Array[WatchedProc]] {
   let rows = match base_codec::json_parse(text) {
@@ -143,7 +143,7 @@ fn exe_dir() -> Option[String] {
 }
 
 /// The runner this station would run (`stillfail-runner.exe`), None where none is there.
-fn win_runner(w : World) -> Option[String] {
+pub fn win_runner(w : World) -> Option[String] {
   first_existing(win_runner_candidates(env_of(w, "STILLFAIL_RUNNER"), exe_dir()), fn(p : String) -> Bool {
     station_sys::stat_raw(p).is_some()
   })

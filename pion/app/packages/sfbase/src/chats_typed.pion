@@ -54,6 +54,12 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     })
     None => []
   }
+  let people_ids : Array[String] = []
+  let people_names : Array[String] = []
+  for p in people {
+    people_ids.push(p.id)
+    people_names.push(p.name)
+  }
   let tags : Array[String] = match t.tags { Some(gs) => gs.items.to_array(); None => [] }
   let (ago, full) = match t.time { Some(tm) => match tm.last_active_at { Some(st) => (st.ago, st.full); None => ("", "") }; None => ("", "") }
   let opt_d = fn(x : Option[Int64]) -> Option[Double] { match x { Some(n) => Some(n.to_double()); None => Option::None } }
@@ -100,6 +106,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     untitled: t.untitled.unwrap_or(false),
     settled: t.settled.unwrap_or(false),
     swipe_archive: t.swipe_archive.unwrap_or(false) && t.moving.is_none(),
+    archived: t.archived.unwrap_or(false),
     watch_ask: match t.watch { Some(w) => Some(w.ask); None => Option::None },
     swipe_ask: t.swipe_ask,
     ago,
@@ -135,6 +142,9 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     subchats: t.subchats.unwrap_or(""),
     opener_led: match t.opener { Some(o) => o.led.unwrap_or(false); None => false },
     archive_read: t.archive_read.unwrap_or(false),
+    plugin_state: "",
+    people_ids,
+    people_names,
   }
 }
 

@@ -1,0 +1,205 @@
+import "collections"
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn truncated_tip_shown(t : ui::Tester) -> Array[String] {
+  collections::arr_map(
+    collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip }),
+    fn(s) { s.label },
+  )
+}
+
+test "truncated_tip: hovering truncated text reveals full text, non-truncated shows nothing, Escape dismisses" {
+  let long_text = "lin.chen.operations.west.long.account@example.com"
+  let short_text = "Ultra"
+  let long_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let short_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(_c) { }, w=480.0, h=240.0, platform=0, loc="src/controls/truncated_tip_node_wbtest_test.pion:18@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    root.box(fn(col) {
+      col.padding(.Is((24.0, 60.0, 24.0, 24.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").gap(.Is(12.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+      col.box(fn(row) {
+        row.row(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").width(.Is(Some(140.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").gap(.Is(8.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+        long_v.v = Some(row.box(fn(n) {
+          n.grow(.Is(1.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .shrink(.Is(1.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .cuts(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words(.Is(long_text), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words_look(.Is(view::WordsLook::{ ..view::words_plain, wrap: false }), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui"))
+        short_v.v = Some(row.box(fn(n) {
+          n.shrink(.Is(0.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words(.Is(short_text), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words_look(.Is(view::WordsLook::{ ..view::words_plain, wrap: false }), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui"))
+      }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    presented_nodes(root, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+  })
+  t.draw()
+
+  // Before any hover: zero window press/tap watchers registered
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if tree.pressed_anywhere.watched() || tree.tapped_anywhere.watched() {
+    panic("idle truncated tip must not watch window presses or taps")
+  }
+
+  // Hovering non-truncated short text shows nothing
+  let (sx, sy, sw, sh) = collections::opt_unwrap(short_v.v).placed_window_now()
+  t.move_to(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if !truncated_tip_shown(t).is_empty() {
+    panic("non-truncated text must not open tooltip")
+  }
+
+  // Hovering truncated long text opens full text after tip_delay_ms
+  let (lx, ly, lw, lh) = collections::opt_unwrap(long_v.v).placed_window_now()
+  t.move_to(lx + lw / 2.0, ly + lh / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if truncated_tip_shown(t) != [long_text] {
+    panic("expected truncated tooltip with full text, got: \{truncated_tip_shown(t).join(", ")}")
+  }
+
+  // Escape dismisses tooltip
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms + 50.0)
+  if !truncated_tip_shown(t).is_empty() {
+    panic("Escape must dismiss truncated tooltip")
+  }
+  t.dispose()
+}
+
+test "truncated_tip: skips nodes covered by an explicit tip_node and skips occluded text" {
+  let explicit_text = "explicit.long.account.name.with.own.tip@example.com"
+  let occluded_text = "occluded.long.account.name.behind.overlay@example.com"
+  let exp_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let occ_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(_c) { }, w=480.0, h=240.0, platform=0, loc="src/controls/truncated_tip_node_wbtest_test.pion:82@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    let tips = window_tips()
+    root.box(fn(col) {
+      col.padding(.Is((24.0, 40.0, 24.0, 24.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").gap(.Is(16.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+      // Row 1: has explicit tip_node on parent
+      col.box(fn(r1) {
+        r1.width(.Is(Some(120.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+        exp_v.v = Some(r1.box(fn(n) {
+          n.cuts(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words(.Is(explicit_text), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words_look(.Is(view::WordsLook::{ ..view::words_plain, wrap: false }), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui"))
+        tip_node(tips, r1, fn() { "Custom explicit tip" }) |> ignore
+      }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+      // Row 2: truncated text occluded by an opaque overlay drawn later
+      col.box(fn(r2) {
+        r2.width(.Is(Some(120.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+        occ_v.v = Some(r2.box(fn(n) {
+          n.cuts(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words(.Is(occluded_text), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words_look(.Is(view::WordsLook::{ ..view::words_plain, wrap: false }), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui"))
+        r2.box(fn(cover) {
+          cover.over(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").ground(.Is(0x202020FFL), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+      }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    presented_nodes(root, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+  })
+  t.draw()
+
+  // Row 1 shows ONLY its explicit tip, never a duplicate truncated tooltip
+  let (ex, ey, ew, eh) = collections::opt_unwrap(exp_v.v).placed_window_now()
+  t.move_to(ex + ew / 2.0, ey + eh / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if truncated_tip_shown(t) != ["Custom explicit tip"] {
+    panic("expected only explicit tip without duplicate, got: \{truncated_tip_shown(t).join(", ")}")
+  }
+
+  // Row 2 is occluded by an opaque cover -> shows nothing
+  let (ox, oy, ow, oh) = collections::opt_unwrap(occ_v.v).placed_window_now()
+  t.move_to(ox + ow / 2.0, oy + oh / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if !truncated_tip_shown(t).is_empty() {
+    panic("occluded text must not open truncated tooltip, got: \{truncated_tip_shown(t).join(", ")}")
+  }
+  t.dispose()
+}
+
+test "truncated_tip: hovering non-truncated space stays idle and clicking truncated text suppresses post-click popup" {
+  let long_text = "lin.chen.operations.west.long.account@example.com"
+  let long_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let short_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(_c) { }, w=480.0, h=240.0, platform=0, loc="src/controls/truncated_tip_node_wbtest_test.pion:140@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    root.box(fn(col) {
+      col.padding(.Is((24.0, 60.0, 24.0, 24.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").gap(.Is(12.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+      col.box(fn(row) {
+        row.row(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").width(.Is(Some(140.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui").gap(.Is(8.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+        long_v.v = Some(row.box(fn(n) {
+          n.grow(.Is(1.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .shrink(.Is(1.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .cuts(.Is(true), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words(.Is(long_text), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words_look(.Is(view::WordsLook::{ ..view::words_plain, wrap: false }), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui"))
+        short_v.v = Some(row.box(fn(n) {
+          n.shrink(.Is(0.0), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words(.Is("Short"), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          .words_look(.Is(view::WordsLook::{ ..view::words_plain, wrap: false }), loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+          |> ignore
+        }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui"))
+      }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui") |> ignore
+    presented_nodes(root, loc="src/controls/truncated_tip_node_wbtest_test.pion@ui")
+  })
+  t.draw()
+
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // 1. Hovering non-truncated text must NOT schedule any timer/wake or watch window presses
+  let (sx, sy, sw, sh) = collections::opt_unwrap(short_v.v).placed_window_now()
+  t.move_to(sx + sw / 2.0, sy + sh / 2.0)
+  t.draw()
+  t.assert_idle()
+  if tree.pressed_anywhere.watched() {
+    panic("hovering non-truncated text must not watch window presses")
+  }
+
+  // 2. Clicking (tap) truncated text cancels pending hover timer, releases press watcher, and suppresses post-click popup
+  let (lx, ly, lw, lh) = collections::opt_unwrap(long_v.v).placed_window_now()
+  t.tap(lx + lw / 2.0, ly + lh / 2.0)
+  t.assert_idle()
+  if tree.pressed_anywhere.watched() {
+    panic("clicking truncated text must dispose pending press watcher")
+  }
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if !truncated_tip_shown(t).is_empty() {
+    panic("clicking truncated text must suppress post-click tooltip, got: \{truncated_tip_shown(t).join(", ")}")
+  }
+
+  // 3. Moving away and hovering back re-enables tooltip
+  t.move_to(sx + sw / 2.0, sy + sh / 2.0)
+  t.draw()
+  t.move_to(lx + lw / 2.0, ly + lh / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if truncated_tip_shown(t) != [long_text] {
+    panic("expected tooltip after moving away and hovering again, got: \{truncated_tip_shown(t).join(", ")}")
+  }
+}

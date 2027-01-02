@@ -50,6 +50,7 @@ fn s3hc_seed_verified_pack(real : String, ws : String, target : station_replica:
     entries: entries,
     expires_at_mono_ms: mono_ms + LIVE_VERIFIED_PACKS_TTL_MS,
     expires_at_wall_ms: wall_ms + LIVE_VERIFIED_PACKS_TTL_MS,
+    recorded_seq: 1L,
   })
   let wire = match s3_verified_packs_encode(packs, wall_ms, mono_ms) { Some(b) => b; None => panic("encode verified_packs") }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))

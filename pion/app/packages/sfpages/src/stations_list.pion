@@ -32,7 +32,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   let topic = fn() { settings::stations_of(core, here()) }
   // (each list worked out once for each change of what it reads, read by the blocks and by each row)
   // (this machine's station first, the rest as the workspace lists them, as they joined it: the user, 2026-11-16)
-  let stations_now : signals::Computed[Option[Array[core_bus::TypedStationRow]]] = signals::computed(fn(_) {
+  let all_stations_now : signals::Computed[Option[Array[core_bus::TypedStationRow]]] = signals::computed(fn(_) {
     match settings::stations_rows(topic().value) {
       Some(rs) => {
         let a = rs.to_array()
@@ -43,10 +43,137 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       Option::None => Option::None
     }
   }, loc="src/sfpages/stations_list.pion@stillfail")
+  let all_stations = fn() { all_stations_now.get() }
+  let manager = fn() { settings::manages(core, here()) == Some(true) }
+  let active_filter : signals::Signal[Option[(String, String)]] = signals::signal_by(Option::None, same=fn(a, b) { a == b })
+  let multi_on = signals::signal(false)
+  let selected : signals::Signal[Array[String]] = signals::signal([])
+  v.reacts(fn() { here().workspace }, fn(_) {
+    active_filter.set(Option::None)
+    multi_on.set(false)
+    selected.set([])
+  }, at_start=false)
+  let batch_busy = signals::signal(false)
+  let prof_was : signals::Ref[Array[ProfileRow]] = signals::ref_new([])
+  let label_counts_now = signals::computed_by(fn(_) {
+    sl_label_counts(all_stations().unwrap_or([]))
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let effective_filter = fn() -> Option[(String, String)] {
+    match active_filter.get() {
+      Some(kv) if collections::arr_iter(label_counts_now.get()).any(fn(x) { x.0 == kv }) => Some(kv)
+      _ => Option::None
+    }
+  }
+  let stations_now : signals::Computed[Option[Array[core_bus::TypedStationRow]]] = signals::computed(fn(_) {
+    match all_stations() {
+      Option::None => Option::None
+      Some(a) => {
+        let f = effective_filter()
+        if f is Option::None { Some(a) } else { Some(collections::arr_filter(a, fn(st) { sl_matches_filter(st, f) })) }
+      }
+    }
+  }, loc="src/sfpages/stations_list.pion@stillfail")
   let stations = fn() { stations_now.get() }
+  let has_batchable = fn() {
+    manager() && collections::arr_iter(all_stations().unwrap_or([])).any(sl_row_batchable)
+  }
+  let toggle_multi = fn() {
+    if batch_busy.untracked() { return }
+    if multi_on.untracked() {
+      multi_on.set(false)
+      selected.set([])
+    } else {
+      multi_on.set(true)
+    }
+  }
+  let is_selected = fn(addr : String) -> Bool {
+    selected.get().contains(addr)
+  }
+  let toggle_select = fn(addr : String) {
+    if batch_busy.untracked() { return }
+    let cur = selected.untracked()
+    if cur.contains(addr) {
+      selected.set(collections::arr_filter(cur, fn(x) { x != addr }))
+    } else {
+      let next = cur.copy()
+      next.push(addr)
+      selected.set(next)
+    }
+  }
+  let selected_targets = fn() -> Array[StationLabelTarget] {
+    let sel = selected.get()
+    let out : Array[StationLabelTarget] = []
+    for st in stations().unwrap_or([]) {
+      if sl_row_batchable(st) && sel.contains(st.station) {
+        out.push(sl_target_of_row(st))
+      }
+    }
+    out
+  }
+  let hidden_selected_count = fn() -> Int {
+    let sel = selected.get()
+    if sel.is_empty() { return 0 }
+    let vis = stations().unwrap_or([])
+    let mut n = 0
+    for st in all_stations().unwrap_or([]) {
+      if sl_row_batchable(st) && sel.contains(st.station) && !collections::arr_iter(vis).any(fn(v) { v.station == st.station }) {
+        n += 1
+      }
+    }
+    n
+  }
+  let known_labels = fn() -> Array[(String, String)] {
+    share_known_labels(station_label_rows_from_station_rows(all_stations().unwrap_or([])))
+  }
+  let profiles_now = fn() -> Array[ProfileRow] {
+    let args = collections::ordered_map_from_array([("scope", settings::str(here().workspace))])
+    profile_rows_of((core.topic)("profiles", args).get().value, prof_was)
+  }
+  let open_labels_for = fn(targets_fn : () -> Array[StationLabelTarget], anchor : sf::Anchor, side : view::Side, along : view::Along, clear_on_all_ok : Bool) {
+    let wide = sf::width_is_wide(width)
+    let from = if wide { anchor } else { sf::Anchor::Unanchored }
+    open_station_labels_picker(
+      core,
+      targets_fn,
+      known_labels,
+      profiles_now,
+      direct=wide,
+      from=from,
+      side=side,
+      along=along,
+      busy_ext=batch_busy,
+      on_done=fn(completed_addrs, keep_open) {
+        if clear_on_all_ok {
+          let kept = collections::arr_filter(selected.untracked(), fn(addr) {
+            !completed_addrs.contains(addr)
+          })
+          selected.set(kept)
+          if !keep_open && kept.is_empty() {
+            multi_on.set(false)
+          }
+        }
+      },
+    )
+  }
+  let open_one_labels = fn(r : core_bus::TypedStationRow, anchor : sf::Anchor) {
+    if !r.online {
+      (core.say)(sf::t("web-pages.labels.offline", args=[("name", r.name)]))
+      return
+    }
+    let addr = r.station
+    let one_now = fn() -> Array[StationLabelTarget] {
+      for st in stations().unwrap_or([]) {
+        if st.station == addr && sl_row_batchable(st) {
+          return [sl_target_of_row(st)]
+        }
+      }
+      []
+    }
+    open_labels_for(one_now, anchor, .Bottom, .Start, false)
+  }
   // (how many of them safe mode leaves out, for the strip over them: their rows say `unprotected`)
   let unprotected_now : signals::Computed[Int] = signals::computed(fn(_) {
-    collections::arr_iter(stations().unwrap_or([])).filter(fn(st) { st.unprotected == Some(true) }).count()
+    collections::arr_iter(all_stations().unwrap_or([])).filter(fn(st) { st.unprotected == Some(true) }).count()
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (station addresses in stable order—this machine first, then workspace join order—compared by value so online/offline
   // flapping and metric/name updates update in place without jumping rows or re-running other rows' card-piece bindings)
@@ -132,27 +259,69 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
     sfbase::hub_view_of(settings::hub_of(core, here().workspace).value)
   }
   let label = fn() { sf::t("android-misc.bar.action.stations") }
+  let multi_offered = fn() { has_batchable() || multi_on.get() }
   let actions = fn(l : view::View) {
-    l.show(fn() { plus() && !frame().named }, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail")
+    if bar_actions is Option::None {
+      l.show(fn() { multi_offered() && !frame().named }, fn(m) {
+        sl_multi_toggle_node(m, fn() { multi_on.get() }, toggle_multi, disabled=fn() { batch_busy.get() })
+      }, loc="src/sfpages/stations_list.pion@stillfail")
+      l.show(fn() { plus() && !multi_on.get() && !frame().named }, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail")
+    }
   }
   match bar_actions {
-    Some(f) => f(fn(l) { l.show(plus, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail") }, fn(_) { sf::button_height() })
+    Some(f) => f(fn(l) {
+      l.show(multi_offered, fn(m) {
+        sl_multi_toggle_node(m, fn() { multi_on.get() }, toggle_multi, disabled=fn() { batch_busy.get() })
+      }, loc="src/sfpages/stations_list.pion@stillfail")
+      l.show(fn() { plus() && !multi_on.get() }, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail")
+    }, fn(_) { sf::button_height() })
     Option::None => ()
   }
+  v.on_key(fn(k) {
+    if !shown() || !multi_on.untracked() || batch_busy.untracked() || sf::presenting() || ui::field_focused_here_node(v) {
+      return false
+    }
+    if k.mods == 0 && k.code == ui::key_escape {
+      selected.set([])
+      multi_on.set(false)
+      return true
+    }
+    false
+  }) |> ignore
+  let framed = fn() {
+    let f = frame()
+    if !sf::width_is_wide(width) && multi_on.get() && (!selected_targets().is_empty() || hidden_selected_count() > 0) {
+      sf::PageFrame::{ ..f, foot: f.foot + sl_batch_dock_room(hidden_selected_count() > 0) }
+    } else {
+      f
+    }
+  }
+  let show_inline_multi_only = fn() {
+    bar_actions is Option::None && frame().named && multi_offered()
+  }
   let blocks_for = fn(folded_of : (String, String) -> Bool) -> Array[String] {
-    match stations() {
+    match all_stations() {
       Option::None => ["waiting"]
-      Some(a) => {
+      Some(all_a) => {
+        let filtering = effective_filter() is Some(_)
         // (a block each station, by its address, so the page's list makes only the rows in sight and near it
         // (View::scrolls_window), not all of them as it opens)
         let out : Array[String] = []
+        let has_tags = !label_counts_now.get().is_empty()
         if groups.get() is Some(g) {
           if unprotected_now.get() > 0 { out.push("unprotected") }
           out.push("ov_flat")
-          if scheduling_offered(a) { out.push("sc_flat") }
+          if scheduling_offered(all_a) { out.push("sc_flat") }
           if hub() is Some(_) { out.push("hb_flat") }
+          if has_tags && !all_a.is_empty() {
+            out.push("label_filter")
+          }
+          if show_inline_multi_only() && !all_a.is_empty() {
+            out.push("multi_only")
+          }
           out.push("folders")
           for group in collections::arr_concat(g.team, g.personal) {
+            if filtering && group.members.is_empty() { continue }
             let f = group.folder
             let fk = f.realm + "/" + f.id
             out.push("fh/" + fk)
@@ -169,12 +338,18 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
           if serverless_listed(core, here()) { out.push("serverless") }
         } else {
           let rigs = loose_rigs()
-          if a.is_empty() && rigs.is_empty() {
+          if all_a.is_empty() && rigs.is_empty() {
             out.push("first")
           } else {
             if unprotected_now.get() > 0 { out.push("unprotected") }
             out.push("overview")
             if hub() is Some(_) { out.push("hub") }
+            if has_tags && !all_a.is_empty() {
+              out.push("label_filter")
+            }
+            if show_inline_multi_only() && !all_a.is_empty() {
+              out.push("multi_only")
+            }
             for addr in loose_keys() { out.push("station/" + addr) }
             if serverless_listed(core, here()) { out.push("serverless") }
           }
@@ -210,16 +385,27 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
       }, loc="src/sfpages/stations_list.pion@stillfail")
       "first" => stations_first_scene_node(b, core, here, add, adding)
+      "label_filter" => sl_label_filter_bar_node(
+        b,
+        fn() { all_stations().unwrap_or([]).length() },
+        fn() { label_counts_now.get() },
+        effective_filter,
+        fn(next) { active_filter.set(next) },
+      )
+      "multi_only" => b.box(fn(bar) {
+        bar.row(.Is(true)).width_share(.Is(1.0)).justify(.End).lines_up(.Is(Some(.Middle))).padding(.Is((0.0, 2.0, 0.0, 10.0))) |> ignore
+        sl_multi_toggle_node(bar, fn() { multi_on.get() }, toggle_multi, disabled=fn() { batch_busy.get() })
+      }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       "unprotected" => safe_mode_list_banner_node(b, core, here, fn() { unprotected_now.get() })
       "overview" => {
         let summed = signals::computed(fn(_) {
-          stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value)
+          stations_overview_summary(all_stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_typed_of(core, here()))
         }, loc="src/sfpages/stations_list.pion@stillfail")
         sf::group_node(b, fn(g) {
           sf::link_row_node(g, fn() { sf::t("web-pages.stations.overview.title") }, fn() { (core.push)(.StationsOverview) }, note=fn() { summed.get() }, lead=.LeadLine(fn(l) { sf::icon_node(l, "chart", st_row_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore }), loc="src/sfpages/stations_list.pion@stillfail")
           // (the workspace's scheduling policy where a station serves it, its mode at its end once its page read it:
           // scheduling_page.pion)
-          g.show(fn() { scheduling_offered(stations().unwrap_or([])) }, fn(r) { scheduling_row_node(r, core, here) }, loc="src/sfpages/stations_list.pion@stillfail")
+          g.show(fn() { scheduling_offered(all_stations().unwrap_or([])) }, fn(r) { scheduling_row_node(r, core, here) }, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
       }
       "hub" => hub_row_node(b, hub, fn() { (core.push)(.Hub) })
@@ -232,7 +418,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
           if k == "ov_flat" || k == "sc_flat" {
             let sc = k == "sc_flat"
             let title = fn() { sf::t(if sc { "web-pages.stations.scheduling.title" } else { "web-pages.stations.overview.title" }) }
-            let said = fn() { if sc { scheduling_mode_said(here()) } else { stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value) } }
+            let said = fn() { if sc { scheduling_mode_said(here()) } else { stations_overview_summary(all_stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_typed_of(core, here())) } }
             sf::nav_item_node(line, at, fn() { false }, title, fn(_) { (core.push)(if sc { .Scheduling } else { .StationsOverview }) }, fn(m) {
               sf::icon_node(m, if sc { "sliders" } else { "chart" }, sf::nav_mark_side, .By(fn() { sf::theme().p.text })) |> ignore
             }, fn(t) { sf::nav_title_node(t, title) }, end=fn(e) {
@@ -299,9 +485,25 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
                 })) |> ignore
               }
               if rig {
-                sl_flat_rig_node(line, at, rig_data, address, fn() { (core.push)(.Station(address)) }, folder_menu(id, fk), child)
+                sl_flat_rig_node(line, core, at, rig_data, address, fn() { (core.push)(.Station(address)) }, folder_menu(id, fk), child, multi_on=fn() { multi_on.get() })
               } else {
-                sl_flat_station_node(line, source, at, st_data, address, fn() { (core.push)(.Station(address)) }, folder_menu(id, fk), child, tl)
+                sl_flat_station_node(
+                  line,
+                  core,
+                  source,
+                  at,
+                  st_data,
+                  address,
+                  fn() { (core.push)(.Station(address)) },
+                  folder_menu(id, fk),
+                  child,
+                  tl,
+                  manager=manager,
+                  on_labels=open_one_labels,
+                  multi_on=fn() { multi_on.get() },
+                  selected=fn() { is_selected(address) },
+                  on_toggle_select=fn() { toggle_select(address) },
+                )
               }
             }
           }
@@ -332,7 +534,25 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
         let piece = sl_piece_of(group_keys, address)
         let prev_key = sl_prev_of(group_keys, address)
-        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key, tips=tl, folders=folder_menu(sfbase::remote_bare_station(address), ""))
+        sl_station_row_node(
+          b,
+          core,
+          station,
+          piece,
+          fn() { (core.push)(.Station(address)) },
+          shown,
+          menu_address=address,
+          lit=station_lit,
+          key=address,
+          prev_key=prev_key,
+          tips=tl,
+          folders=folder_menu(sfbase::remote_bare_station(address), ""),
+          manager=manager,
+          on_labels=open_one_labels,
+          multi_on=fn() { multi_on.get() },
+          selected=fn() { is_selected(address) },
+          on_toggle_select=fn() { toggle_select(address) },
+        )
       }
       k if k.starts_with("rig/") => {
         let id = utf16::exact_view(k, start=4)
@@ -353,7 +573,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         let group_keys = loose_rigs
         let piece = sl_piece_of(group_keys, id)
         let prev_key = sl_prev_of(group_keys, id)
-        sl_rig_row_node(b, r, piece, fn() { (core.push)(.Station(here().workspace + "/" + id)) }, lit=rig_lit, key=id, prev_key=prev_key, folders=folder_menu(id, ""))
+        sl_rig_row_node(b, core, r, piece, fn() { (core.push)(.Station(here().workspace + "/" + id)) }, lit=rig_lit, key=id, prev_key=prev_key, folders=folder_menu(id, ""), multi_on=fn() { multi_on.get() })
       }
       k if k.starts_with("device/") => {
         let in_group = signals::computed(fn(_) { device_keys_now.get().contains(k) }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -381,46 +601,177 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       _ => ()
     }
-  }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips?=tips)
+  }, on_back=on_back, frame=framed, actions=actions, said?=said, width?=width, tips?=tips)
+  sl_batch_dock_node(
+    v,
+    fn() { if multi_on.get() { selected_targets().length() } else { 0 } },
+    fn() { if multi_on.get() { hidden_selected_count() } else { 0 } },
+    fn() { batch_busy.get() },
+    fn(anchor) {
+      open_labels_for(selected_targets, anchor, .Top, .End, true)
+    },
+    foot=fn() { frame().foot },
+    width?=width,
+  )
 }
 
 ///|
-fn sl_flat_rig_node(line : view::View, at : sf::ListAt, data : () -> Option[core_bus::TypedRigRow], address : String, press : () -> Unit, folders : () -> Array[Option[sf::MenuItem]], child : Bool) -> Unit {
+fn sl_flat_rig_node(line : view::View, core : settings::Core, at : sf::ListAt, data : () -> Option[core_bus::TypedRigRow], address : String, press : () -> Unit, folders : () -> Array[Option[sf::MenuItem]], child : Bool, multi_on? : () -> Bool) -> Unit {
   let name = fn() { settings::rig_or(data()).name }
-  let indent = if child { Some(folder_row_in_now) } else { None }
-  let mark = fn(m : view::View) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text })) |> ignore }
-  let title = fn(t : view::View) { sf::nav_title_node(t, name) }
-  let end_s = fn(e : view::View) { rig_state_node(e, data) }
-  let lines_s = fn(ls : view::View) { rig_figures_node(ls, data) }
-  sf::nav_item_roomy_node(line, at, fn() { false }, name, fn(_) { press() }, mark, title, end=end_s, lines=lines_s, keep_lines=1, indent?=indent, on_menu=fn(m) {
+  let is_multi = match multi_on { Some(f) => f, Option::None => fn() { false } }
+  let on_tap = fn() {
+    if is_multi() {
+      (core.say)(sf::t("web-pages.labels.rigUnsupported"))
+      return
+    }
+    press()
+  }
+  let indent = if child { Some(folder_row_in_now) } else { Option::None }
+  let row_alpha = fn() { if is_multi() { pl_away } else { 1.0 } }
+  let mark = fn(m : view::View) {
+    m.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+    sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text })) |> ignore
+  }
+  let title = fn(t : view::View) {
+    sf::nav_title_node(t, name, away=is_multi)
+  }
+  let end_s = fn(e : view::View) {
+    e.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+    rig_state_node(e, data)
+  }
+  let lines_s = fn(ls : view::View) {
+    rig_figures_node(ls, data)
+  }
+  let on_menu = fn(m : view::Menu) {
     sf::menu(signals::untracked(folders), from=sf::at_point(m.wx, m.wy))
+  }
+  line.pick(is_multi, at_once=true, fn(slot, show_cb) {
+    slot.width_share(.Is(1.0)) |> ignore
+    if show_cb {
+      let root_wide = at != .Whole && !indent.is_some()
+      let lead = fn(cb : view::View) {
+        if root_wide {
+          if sf::comma_look_now() {
+            cb.margin(.Is((-2.0, 0.0, 2.0, 0.0))) |> ignore
+          } else {
+            cb.margin(.Is((0.0, 2.0, 0.0, 0.0))) |> ignore
+          }
+        }
+        sl_check_spacer_node(cb, if at == .Whole { 22.0 } else { 20.0 })
+      }
+      sf::nav_item_roomy_node(slot, at, fn() { false }, name, fn(_) { on_tap() }, mark, title, end=end_s, lines=lines_s, keep_lines=1, indent?=indent, on_menu=on_menu, lead=lead, loc="src/sfpages/stations_list.pion@stillfail")
+    } else {
+      sf::nav_item_roomy_node(slot, at, fn() { false }, name, fn(_) { on_tap() }, mark, title, end=end_s, lines=lines_s, keep_lines=1, indent?=indent, on_menu=on_menu, loc="src/sfpages/stations_list.pion@stillfail")
+    }
   }, loc="src/sfpages/stations_list.pion@stillfail")
 }
 
-fn sl_flat_station_node(line : view::View, source : sfbase::Source, at : sf::ListAt, data : () -> Option[core_bus::TypedStationRow], address : String, press : () -> Unit, folders : () -> Array[Option[sf::MenuItem]], child : Bool, tips : sf::TipLayer) -> Unit {
+fn sl_flat_station_node(
+  line : view::View,
+  core : settings::Core,
+  source : sfbase::Source,
+  at : sf::ListAt,
+  data : () -> Option[core_bus::TypedStationRow],
+  address : String,
+  press : () -> Unit,
+  folders : () -> Array[Option[sf::MenuItem]],
+  child : Bool,
+  tips : sf::TipLayer,
+  manager? : () -> Bool,
+  on_labels? : (core_bus::TypedStationRow, sf::Anchor) -> Unit,
+  multi_on? : () -> Bool,
+  selected? : () -> Bool,
+  on_toggle_select? : () -> Unit,
+) -> Unit {
   let name = fn() { settings::sr_str(data(), fn(r) { r.name }) }
   let online = fn() { settings::sr_bool(data(), fn(r) { r.online }) }
   let here_id = settings::this_machine_id()
   let is_local = fn() { settings::sr_bool(data(), fn(r) { settings::station_row_is_this(r, here_id) }) }
   let c_only = fn() { settings::sr_bool(data(), settings::station_row_console_only) }
   let c_mgd = fn() { settings::sr_bool(data(), settings::station_row_console_managed) }
+  let batchable = fn() { match data() { Some(r) => sl_row_batchable(r); Option::None => false } }
+  let is_multi = match multi_on { Some(f) => f, Option::None => fn() { false } }
+  let is_sel = fn() { match selected { Some(f) => f(); Option::None => false } }
   let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
-  let mark = fn(m : view::View) { sfbase::station_mark_row_node(m, fn() { address }, data, .Row, words=ink) }
-  sf::nav_item_roomy_node(line, at, fn() { false }, name, fn(_) { press() }, mark, fn(t) {
-    sf::nav_title_node(t, name, away=fn() { !online() }, after=fn(a) {
+  let on_tap = fn() {
+    if is_multi() {
+      if batchable() {
+        if on_toggle_select is Some(f) { f() }
+      } else if !signals::untracked(online) {
+        (core.say)(sf::t("web-pages.labels.offline", args=[("name", signals::untracked(name))]))
+      } else if signals::untracked(c_only) {
+        (core.say)(sf::t("web-pages.labels.consoleOnly"))
+      }
+      return
+    }
+    press()
+  }
+  let dim = fn() { is_multi() && !batchable() }
+  let row_alpha = fn() { if dim() { pl_away } else { 1.0 } }
+  let mark = fn(m : view::View) {
+    m.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+    sfbase::station_mark_row_node(m, fn() { address }, data, .Row, words=ink)
+  }
+  let title = fn(t : view::View) {
+    sf::nav_title_node(t, name, away=fn() { !online() || dim() }, after=fn(a) {
+      a.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       a.show(is_local, fn(x) { sf::row_tag_node(x, fn() { sf::t("web-pages.stations.thisMachine") }) })
       a.show(fn() { !is_local() && (c_only() || c_mgd()) }, fn(x) {
         console_mark_node(x, 13.0, c_only, online, Some(tips), drop=2.0)
       })
     })
-  }, end=fn(e) { station_side_state_node(e, data) }, lines=fn(ls) { station_side_line_node(ls, source, data) }, keep_lines=1, indent?=if child { Some(folder_row_in_now) } else { Option::None }, on_menu=fn(m) {
+  }
+  let flat_end = fn(e : view::View) {
+    e.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+    station_side_state_node(e, data)
+  }
+  let flat_lines = fn(ls : view::View) {
+    station_side_line_node(ls, source, data)
+  }
+  let on_menu = fn(m : view::Menu) {
     let menu : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right"))]
+    if manager is Some(is_mgr) && is_mgr() && signals::untracked(data) is Some(r) && !settings::station_row_console_only(r) {
+      if on_labels is Some(open_fn) {
+        menu.push(Some(sf::menu_item_of(sf::t("web-pages.labels.edit"), fn() { open_fn(r, sf::Anchor::At(m.wx, m.wy, 0.0, 0.0)) }, icon="tag")))
+      }
+    }
     if copy_item("web-pages.rowMenu.copyName", signals::untracked(name)) is Some(item) { menu.push(Some(item)) }
     menu.push(copy_item("web-pages.rowMenu.copyAddress", address))
     let choices = signals::untracked(folders)
     if !choices.is_empty() { menu.push(Option::None) }
     for item in choices { menu.push(item) }
     sf::menu(menu, from=sf::at_point(m.wx, m.wy))
+  }
+  // Checkbox sits inside nav_item_roomy_node's clickable row before the icon so hover, tap, and a11y share one target.
+  line.pick(is_multi, at_once=true, fn(slot, show_cb) {
+    slot.width_share(.Is(1.0)) |> ignore
+    if show_cb {
+      let root_wide = at != .Whole && !child
+      let slot_h = if at == .Whole { 22.0 } else { 20.0 }
+      let lead = fn(cb : view::View) {
+        if root_wide {
+          if sf::comma_look_now() {
+            cb.margin(.Is((-2.0, 0.0, 2.0, 0.0))) |> ignore
+          } else {
+            cb.margin(.Is((0.0, 2.0, 0.0, 0.0))) |> ignore
+          }
+        }
+        let c_opt = if at == .Whole { Option::None } else { Some(fn() { if sf::comma_look_now() { 6.0 } else { 8.0 } }) }
+        cb.pick(batchable, at_once=true, fn(cb_slot, ok) {
+          if ok {
+            sp_neutral_check_mark_node(cb_slot, is_sel, single_line=true, pad_left=0.0, slot_h=slot_h, corner?=c_opt)
+          } else {
+            sl_check_spacer_node(cb_slot, slot_h)
+          }
+        }, loc="src/sfpages/stations_list.pion@stillfail")
+      }
+      let check = fn() -> Option[view::Check] {
+        if batchable() { Some(if is_sel() { .On } else { .Off }) } else { Option::None }
+      }
+      sf::nav_item_roomy_node(slot, at, fn() { false }, name, fn(_) { on_tap() }, mark, title, end=flat_end, lines=flat_lines, keep_lines=1, indent?=if child { Some(folder_row_in_now) } else { Option::None }, on_menu=on_menu, lead=lead, check=check, loc="src/sfpages/stations_list.pion@stillfail")
+    } else {
+      sf::nav_item_roomy_node(slot, at, fn() { false }, name, fn(_) { on_tap() }, mark, title, end=flat_end, lines=flat_lines, keep_lines=1, indent?=if child { Some(folder_row_in_now) } else { Option::None }, on_menu=on_menu, loc="src/sfpages/stations_list.pion@stillfail")
+    }
   }, loc="src/sfpages/stations_list.pion@stillfail")
 }
 
@@ -466,11 +817,12 @@ fn sl_prev_of(keys : () -> Array[String], target : String) -> () -> Option[Strin
 /// that only runs tasks (`add`, `adding` given the button pressed: the settings' place_action), else that the others
 /// wait for one who may; while the workspace is read, a line saying so. A wide frame's Station place shows it too.
 pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
-  let ws = fn() { settings::workspace_view(core, here()) }
+  let ws_read = fn() { settings::workspace_view(core, here()) }
+  let ws = fn() { settings::workspace_typed(ws_read().value) }
   // (where the workspace's org binds its stations itself, no first one asked for over what says so under it: that
   // there is none, no lead)
   let byod = fn() { settings::station_byod_here(core, here()) }
-  let v2_first = fn() { byod() && !ws_org(ws().value) && settings::manages(core, here()) == Some(true) }
+  let v2_first = fn() { byod() && !ws_org(ws()) && settings::manages(core, here()) == Some(true) }
   b.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::section_heading_node(b, fn() {
     if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") }
@@ -478,11 +830,11 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
     if byod() && !v2_first() { sf::t("android-settings.station.firstNote") } else { "" }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   b.pick(fn() {
-    if ws().value is Option::None {
+    if ws() is Option::None {
       None
     } else {
       let byod = settings::station_byod_here(core, here())
-      Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod, ws_org(ws().value)))
+      Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod, ws_org(ws())))
     }
   }, fn(e, can) {
     e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
@@ -495,7 +847,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
           cloud=fn(slot, connect_ink) { first_station_l4es_node(slot, core, here, connect_ink=connect_ink) },
           cloud_bound=fn() { l4es_bound(core, here()) },
           cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
-          cloud_shown=fn() { ws_l4es_offered(ws().value) },
+          cloud_shown=fn() { ws_l4es_offered(ws()) },
         )
       }
       Some((_, true, _, _, _)) => settings::first_station_steps_node(e, core, signals::untracked(here))
@@ -529,7 +881,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
       }
       None =>
       sf::wait_line_node(e, fn() {
-        match ws().error {
+        match ws_read().error {
           Some(x) => settings::error_text(x)
           Option::None => sf::t("android-settings.workspace.reading")
         }
@@ -556,12 +908,33 @@ fn copy_item(label : String, words : String) -> Option[sf::MenuItem] {
 ///   right; offline rows show their summary full-width on line 2.
 /// - Optional extra lines: cross-workspace origin (`joined`), offline block reason (`blocked`), and `加入安全模式`
 ///   action row (`protect`).
-fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[core_bus::TypedStationRow], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], tips? : sf::TipLayer, folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
+fn sl_station_row_node(
+  b : view::View,
+  core : settings::Core,
+  s : () -> Option[core_bus::TypedStationRow],
+  piece : () -> sf::CardPiece,
+  press : () -> Unit,
+  shown : () -> Bool,
+  menu_address? : String,
+  sample? : Bool,
+  lit? : sf::CardRowLit,
+  key? : String,
+  prev_key? : () -> Option[String],
+  tips? : sf::TipLayer,
+  folders? : () -> Array[Option[sf::MenuItem]],
+  manager? : () -> Bool,
+  on_labels? : (core_bus::TypedStationRow, sf::Anchor) -> Unit,
+  multi_on? : () -> Bool,
+  selected? : () -> Bool,
+  on_toggle_select? : () -> Unit,
+) -> Unit {
   let menu_address = match menu_address { Some(v) => v, None => "" }
   let sample = match sample { Some(v) => v, None => false }
   let key = match key { Some(v) => v, None => "" }
   let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
-
+  let batchable = fn() { !sample && (match s() { Some(r) => sl_row_batchable(r); Option::None => false }) }
+  let is_multi = match multi_on { Some(f) => f, Option::None => fn() { false } }
+  let is_sel = fn() { match selected { Some(f) => f(); Option::None => false } }
   let online = fn() { settings::sr_bool(s(), fn(r) { r.online }) }
   let reconnecting = fn() { settings::sr_bool(s(), fn(r) { r.reconnecting }) }
   let here_id = settings::this_machine_id()
@@ -569,6 +942,19 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
   let c_only = fn() { settings::sr_bool(s(), settings::station_row_console_only) }
   let c_mgd = fn() { settings::sr_bool(s(), settings::station_row_console_managed) }
   let s_name = fn() { settings::sr_str(s(), fn(r) { r.name }) }
+  let on_tap = fn() {
+    if is_multi() {
+      if batchable() {
+        if on_toggle_select is Some(f) { f() }
+      } else if !signals::untracked(online) {
+        (core.say)(sf::t("web-pages.labels.offline", args=[("name", signals::untracked(s_name))]))
+      } else if signals::untracked(c_only) {
+        (core.say)(sf::t("web-pages.labels.consoleOnly"))
+      }
+      return
+    }
+    press()
+  }
   let s_addr = fn() { settings::sr_str(s(), fn(r) { r.station }) }
   let s_sum = fn() { settings::sr_str(s(), fn(r) { r.summary }) }
   let s_blk = fn() { settings::sr_str(s(), fn(r) { r.blocked.unwrap_or("") }) }
@@ -598,16 +984,26 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           Option::None => ()
         }
         sf::hover_ground_node(row)
-        sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), s_name, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::rippled_node(row, on_tap, sf::list_row_corner_own(row, sf::row_corner), s_name, loc="src/sfpages/stations_list.pion@stillfail")
+        row.says(.By(fn() {
+          if is_multi() && batchable() {
+            Some(view::said(.Checkbox, label=s_name(), check=if is_sel() { .On } else { .Off }))
+          } else {
+            Some(view::said(.Button, label=s_name()))
+          }
+        }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       }
       if menu_address != "" {
         row.on_menu(fn(m) {
           let name = signals::untracked(s_name)
-          let menu = collections::arr_filter([
-            Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right")),
-            copy_item("web-pages.rowMenu.copyName", name),
-            copy_item("web-pages.rowMenu.copyAddress", menu_address),
-          ], fn(i) { i is Some(_) })
+          let menu : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right"))]
+          if manager is Some(is_mgr) && is_mgr() && signals::untracked(s) is Some(r) && !settings::station_row_console_only(r) {
+            if on_labels is Some(open_fn) {
+              menu.push(Some(sf::menu_item_of(sf::t("web-pages.labels.edit"), fn() { open_fn(r, sf::Anchor::At(m.wx, m.wy, 0.0, 0.0)) }, icon="tag")))
+            }
+          }
+          if copy_item("web-pages.rowMenu.copyName", name) is Some(item) { menu.push(Some(item)) }
+          menu.push(copy_item("web-pages.rowMenu.copyAddress", menu_address))
           if folders is Some(make) {
             let choices = signals::untracked(make)
             if !choices.is_empty() { menu.push(Option::None) }
@@ -617,13 +1013,35 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         })
         |> ignore
       }
-      // Line 1: mark, name, optional 本机 tag, and right-aligned status
+      // Flat column layout keeps zero extra wrapper nodes in normal mode (budget-safe);
+      // multi-select inserts the checkbox in head and shifts line 2/joined/blocked by exact cb + gap.
+      let multi_shift = fn() { if is_multi() { sf::theme().rows.check + ui::Space::S2.px() } else { 0.0 } }
+      let dim = fn() { is_multi() && !batchable() }
+      let row_alpha = fn() { if dim() { pl_away } else { 1.0 } }
+      // Line 1: optional multi-select checkbox, mark, name, optional 本机 tag, and right-aligned status
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
+        head.show(is_multi, at_once=true, fn(cb_wrap) {
+          cb_wrap.padding(.By(fn() {
+            if sf::list_row_corner_own(row, sf::row_corner) > 10.0 && sf::theme().rows.check >= 22.0 {
+              (0.0, 2.0, 0.0, 0.0)
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            }
+          }), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          cb_wrap.pick(batchable, at_once=true, fn(cb_slot, ok) {
+            if ok {
+              sp_neutral_check_mark_node(cb_slot, is_sel, single_line=false, pad_left=0.0, slot_h=22.0)
+            } else {
+              sl_check_spacer_node(cb_slot, 22.0)
+            }
+          }, loc="src/sfpages/stations_list.pion@stillfail")
+        }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
           sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
+          m.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
-          let ink = fn() { if online() && !reconnecting() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
+          let ink = fn() { if online() && !reconnecting() && !dim() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
           sfbase::station_mark_row_node(m, s_addr, s, .Row, words=ink, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
@@ -632,7 +1050,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           n.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           // (one reconnecting as soft as one away, so a list reads at once which are up)
           sf::words_node(n, s_name, fn() {
-            if online() && !reconnecting() { sl_name } else { sl_name_off }
+            if online() && !reconnecting() && !dim() { sl_name } else { sl_name_off }
           }, loc="src/sfpages/stations_list.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
@@ -641,6 +1059,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           // (本机, one still.fail runs at the workspace's L4ES: workspace_l4es.pion, or a Monoid Console station; one pill, so a row makes no more)
           n.show(fn() { is_local() || (!sample && (serverless_of(core, s()) || c_only() || c_mgd())) }, fn(x) {
             // (the first to leave the line where it has not the room, so the station's name is never cut for it)
+            x.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             x.drops(.Is(1), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             x.pick(fn() {
               if is_local() {
@@ -708,7 +1127,11 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         }
       }, at_once=true, fn(sub, mode) {
         // (words start under the name, the meters' first icon under the mark: sl_signals_line_node)
-        if mode != 2 { sl_under_name(sub) }
+        if mode != 2 {
+          sub.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").padding(.By(fn() { (ui::Space::S5.px() + ui::Space::S2.px() + multi_shift(), 0.0, 0.0, 0.0) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        } else {
+          sub.padding(.By(fn() { (multi_shift(), 0.0, 0.0, 0.0) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        }
         match mode {
           0 => sf::styled_words(sub, s_sum, fn() { sl_meta_muted_cut }) |> ignore
           1 => sf::styled_words(sub, s_sum, fn() { sl_meta_amber_cut }) |> ignore
@@ -739,14 +1162,14 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }, loc="src/sfpages/stations_list.pion@stillfail")
       // Cross-workspace origin (joined station)
       row.show(fn() { sl_joined(s()) != "" }, at_once=true, fn(j) {
-        sl_under_name(j)
+        j.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").padding(.By(fn() { (ui::Space::S5.px() + ui::Space::S2.px() + multi_shift(), 0.0, 0.0, 0.0) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         sf::styled_words(j, fn() { sl_joined(s()) }, fn() { sl_meta_muted_cut }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
       // Offline block reason (e.g. safe mode) when distinct from line 2 summary
       row.show(fn() {
         !online() && s_blk() != "" && s_blk() != s_sum() && s_sum() != ""
       }, at_once=true, fn(bl) {
-        sl_under_name(bl)
+        bl.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").padding(.By(fn() { (ui::Space::S5.px() + ui::Space::S2.px() + multi_shift(), 0.0, 0.0, 0.0) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         sf::styled_words(bl, s_blk, fn() { sl_blocked_words }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
     }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -1112,11 +1535,19 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[core_bus::TypedStationNet
 
 ///|
 /// Compact grouped row for a task-only station (rig).
-fn sl_rig_row_node(b : view::View, r : () -> Option[core_bus::TypedRigRow], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
+fn sl_rig_row_node(b : view::View, core : settings::Core, r : () -> Option[core_bus::TypedRigRow], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], folders? : () -> Array[Option[sf::MenuItem]], multi_on? : () -> Bool) -> Unit {
   let r0 = fn() { settings::rig_or(r()) }
   let r_name = fn() { r0().name }
   let key = match key { Some(v) => v, None => "" }
   let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
+  let is_multi = match multi_on { Some(f) => f, Option::None => fn() { false } }
+  let on_tap = fn() {
+    if is_multi() {
+      (core.say)(sf::t("web-pages.labels.rigUnsupported"))
+      return
+    }
+    press()
+  }
 
   b.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
@@ -1136,15 +1567,28 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[core_bus::TypedRigRow], piec
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), r_name, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::rippled_node(row, on_tap, sf::list_row_corner_own(row, sf::row_corner), r_name, loc="src/sfpages/stations_list.pion@stillfail")
+      let multi_shift = fn() { if is_multi() { sf::theme().rows.check + ui::Space::S2.px() } else { 0.0 } }
+      let row_alpha = fn() { if is_multi() { pl_away } else { 1.0 } }
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
+        head.show(is_multi, at_once=true, fn(cb_wrap) {
+          cb_wrap.padding(.By(fn() {
+            if sf::list_row_corner_own(row, sf::row_corner) > 10.0 && sf::theme().rows.check >= 22.0 {
+              (0.0, 2.0, 0.0, 0.0)
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            }
+          }), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          sl_check_spacer_node(cb_wrap, 22.0)
+        }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
           sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
+          m.alpha(.By(row_alpha), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           sf::icon_node(m, "boxes", sl_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
-        sf::words_node(head, r_name, fn() { sl_name }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::words_node(head, r_name, fn() { if is_multi() { sl_name_off } else { sl_name } }, loc="src/sfpages/stations_list.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
@@ -1155,7 +1599,7 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[core_bus::TypedRigRow], piec
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
       row.box(fn(sub) {
-        sl_under_name(sub)
+        sub.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").padding(.By(fn() { (ui::Space::S5.px() + ui::Space::S2.px() + multi_shift(), 0.0, 0.0, 0.0) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         sf::styled_words(sub, fn() { settings::rig_said(r0()) }, fn() { sl_meta_muted_cut }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
@@ -1350,5 +1794,211 @@ pub fn first_station_gate_node(parent : view::View, core : settings::Core, here 
         if signals::untracked(action) is Some(run) { run(.Node(at)) }
       })
     }) |> ignore
+  }, loc="src/sfpages/stations_list.pion@stillfail")
+}
+
+// ── station label filter & batch selection ──────────────────────────
+
+fn sl_row_labels(r : core_bus::TypedStationRow) -> Array[(String, String)] {
+  share_pairs_fields(r.labels)
+}
+
+fn sl_row_batchable(r : core_bus::TypedStationRow) -> Bool {
+  r.online && !settings::station_row_console_only(r)
+}
+
+fn sl_target_of_row(r : core_bus::TypedStationRow) -> StationLabelTarget {
+  StationLabelTarget::{
+    address: r.station,
+    id: r.id,
+    name: r.name,
+    labels: sl_row_labels(r),
+    egress_group: r.egress_group.unwrap_or(""),
+    console_only: settings::station_row_console_only(r),
+  }
+}
+
+fn sl_matches_filter(r : core_bus::TypedStationRow, filter : Option[(String, String)]) -> Bool {
+  match filter {
+    Option::None => true
+    Some(kv) => sl_row_labels(r).contains(kv)
+  }
+}
+
+fn sl_label_counts(rows : Array[core_bus::TypedStationRow]) -> Array[((String, String), Int)] {
+  let keys : Array[(String, String)] = []
+  for r in rows {
+    for kv in sl_row_labels(r) {
+      if !keys.contains(kv) { keys.push(kv) }
+    }
+  }
+  // Sort using PR #18822 order: 工作区白名单 first, then alphabetical by label text.
+  for i in 1..<keys.length() {
+    let cur = keys[i]
+    let mut j = i
+    while j > 0 && sp_tag_before(cur, keys[j - 1]) {
+      keys[j] = keys[j - 1]
+      j -= 1
+    }
+    keys[j] = cur
+  }
+  let out : Array[((String, String), Int)] = []
+  for kv in keys {
+    let mut count = 0
+    for r in rows {
+      if sl_row_labels(r).contains(kv) { count += 1 }
+    }
+    out.push((kv, count))
+  }
+  out
+}
+
+pub fn station_row_label_menu_item(core : settings::Core, here : () -> settings::Here, st : core_bus::TypedStationRow, from : sf::Anchor, direct~ : Bool) -> Option[sf::MenuItem] {
+  if settings::manages(core, here()) != Some(true) || !sl_row_batchable(st) {
+    return Option::None
+  }
+  let addr = st.station
+  let target_now = fn() -> Array[StationLabelTarget] {
+    if settings::manages(core, here()) != Some(true) { return [] }
+    let rows = settings::stations_rows(settings::stations_of(core, here()).value).unwrap_or(ImmArray::new()).to_array()
+    for r in rows {
+      if r.station == addr && sl_row_batchable(r) {
+        return [sl_target_of_row(r)]
+      }
+    }
+    []
+  }
+  let prof_was : signals::Ref[Array[ProfileRow]] = signals::ref_new([])
+  let known = fn() -> Array[(String, String)] {
+    let rows = settings::stations_rows(settings::stations_of(core, here()).value).unwrap_or(ImmArray::new()).to_array()
+    share_known_labels(station_label_rows_from_station_rows(rows))
+  }
+  let profiles = fn() -> Array[ProfileRow] {
+    let args = collections::ordered_map_from_array([("scope", settings::str(here().workspace))])
+    profile_rows_of((core.topic)("profiles", args).get().value, prof_was)
+  }
+  Some(sf::menu_item_of(sf::t("web-pages.labels.edit"), fn() {
+    open_station_labels_picker(core, target_now, known, profiles, direct=direct, from=if direct { from } else { .Unanchored }, side=.Bottom, along=.Start)
+  }, icon="tag"))
+}
+
+fn sl_check_spacer_node(parent : view::View, slot_h : Double) -> Unit {
+  parent.box(fn(slot) {
+    slot
+    .width(.By(fn() { Some(sf::theme().rows.check) }))
+    .height(.Is(Some(slot_h)))
+    .shrink(.Is(0.0))
+    |> ignore
+  }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+}
+
+fn sl_multi_toggle_node(parent : view::View, multi_on : () -> Bool, toggle : () -> Unit, disabled? : () -> Bool) -> Unit {
+  let is_disabled = match disabled { Some(f) => f, None => fn() { false } }
+  let label = fn() { sf::t(if multi_on() { "common.cancel" } else { "web-main.newChat.multiSelect" }) }
+  let words = fn() { [sf::t("web-main.newChat.multiSelect"), sf::t("common.cancel")] }
+  sf::button_node(
+    parent,
+    label,
+    fn() { if !signals::untracked(is_disabled) { toggle() } },
+    tone=.Ghost,
+    disabled=is_disabled,
+    in_turn=words,
+    loc="src/sfpages/stations_list.pion@stillfail",
+  ) |> ignore
+}
+
+fn sl_label_filter_bar_node(
+  parent : view::View,
+  all_count : () -> Int,
+  counts : () -> Array[((String, String), Int)],
+  active : () -> Option[(String, String)],
+  set_active : (Option[(String, String)]) -> Unit,
+) -> Unit {
+  parent.box(fn(bar) {
+    bar.row(.Is(true)).width_share(.Is(1.0)).wraps(.Is(Some(6.0))).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))).padding(.Is((0.0, 2.0, 0.0, 12.0))) |> ignore
+    sp_tag_chip_node(
+      bar,
+      fn() { sf::t("web-pages.labels.filterAll") },
+      fn() { all_count().to_string() },
+      fn() { active() is Option::None },
+      fn() { set_active(Option::None) },
+    )
+    bar.each(counts, fn(x) { pb_label_entry_id(x.0.0, x.0.1) }, fn(host, item) {
+      let kv = signals::untracked(fn() { item.get().0 })
+      let count_s = fn() { item.get().1.to_string() }
+      let chosen = fn() { active() == Some(kv) }
+      sp_tag_chip_node(host, fn() { label_text(kv) }, count_s, chosen, fn() {
+        if signals::untracked(chosen) {
+          set_active(Option::None)
+        } else {
+          set_active(Some(kv))
+        }
+      })
+    })
+  }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+}
+
+fn sl_batch_dock_room(has_hidden : Bool) -> Double {
+  let bh = sf::button_height()
+  pb_gap + pb_pad(bh) * 2.0 + bh + (if has_hidden { 20.0 } else { 0.0 }) + pb_gap
+}
+
+fn sl_batch_dock_node(
+  v : view::View,
+  count : () -> Int,
+  hidden_count : () -> Int,
+  busy : () -> Bool,
+  on_label : (sf::Anchor) -> Unit,
+  foot~ : () -> Double,
+  width? : () -> Double,
+) -> Unit {
+  v.show(fn() { count() > 0 || hidden_count() > 0 }, fn(w) {
+    w.padding(.By(fn() { (0.0, pb_gap, 0.0, pb_gap + foot()) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+    w.over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+    sf::page_lane_node(w, width, fn(c) {
+      c.row(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      c.box(fn(m) { m.grow(.Is(1.0)).shrink(.Is(1.0)) |> ignore }) |> ignore
+      c.box(fn(dock) {
+        let bh = sf::button_height()
+        let pad = pb_pad(bh)
+        let narrow = fn() { !sf::width_is_wide(width) }
+        dock
+        .grow(.Is(0.0), loc="src/sfpages/stations_list.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
+        .padding(.By(fn() { (pad, pad, pad, pad) }), loc="src/sfpages/stations_list.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfpages/stations_list.pion@stillfail")
+        .radius(.By(fn() { sf::float_corner_for(fn() { sf::dmin(24.0, ui::tree_theme().corner(.Xl3)) }) }), loc="src/sfpages/stations_list.pion@stillfail")
+        |> ignore
+        sf::panel_surface_decorate(dock, solid=sf::panel_ground, clips=false) |> ignore
+        sf::floating_host_lend(dock)
+        dock.box(fn(bar) {
+          bar.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.By(fn() { if narrow() { 4.0 } else { pb_gap } })).min_width(.Is(Some(0.0))) |> ignore
+          bar.box(fn(cnt) {
+            sf::style_node(cnt, fn() { pb_count_box() }, loc="src/sfpages/stations_list.pion@stillfail")
+            if signals::untracked(narrow) {
+              cnt.padding(.Is((2.0, 0.0, 0.0, 0.0)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+            }
+            cnt.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            sf::words_node(cnt, fn() { sf::t("web-pages.labels.selectedStations", args=[("n", count().to_string())]) }, fn() { ui::text_style(size=.Meta, w=.Hug, wrap=false, color=.Fg) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          let apply_pad = if signals::untracked(narrow) { 10.0 } else { 12.0 }
+          let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          let btn = sf::button_node(bar, fn() { sf::t("web-pages.labels.editAction") }, fn() {
+            let from = match btn_ref.v {
+              Some(b) => sf::Anchor::Node(b)
+              Option::None => sf::Anchor::Unanchored
+            }
+            on_label(from)
+          }, tone=.Ink, compact=true, pad_x=apply_pad, busy=busy, disabled=fn() { count() == 0 })
+          btn_ref.v = Some(btn)
+        }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        dock.show(at_once=true, fn() { hidden_count() > 0 }, fn(hrow) {
+          hrow.padding(.Is((6.0, 0.0, 6.0, 0.0))).min_width(.Is(Some(0.0))) |> ignore
+          sf::words_node(hrow, fn() { sf::t("web-pages.labels.selectedHidden", args=[("n", hidden_count().to_string())]) }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/stations_list.pion@stillfail")
+      }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      c.box(fn(m) { m.grow(.Is(1.0)).shrink(.Is(1.0)) |> ignore }) |> ignore
+    }, loc="src/sfpages/stations_list.pion@stillfail")
   }, loc="src/sfpages/stations_list.pion@stillfail")
 }

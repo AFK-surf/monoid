@@ -649,6 +649,238 @@ test "agentEnv.form: a draft's rules: refused saving keeps what is typed, and pu
   ch_must(ch_s(back, "text") == "A=1\nTOKEN=••••" && ch_s(back, "dirty") == "false", "as the station has them, a secret masked: " + base_codec::json_stringify(back))
 }
 
+test "connect.flow plugin: preset open, secret omission, unique id, whitespace, scrub, stale verify, and clear on back" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let secret = "  discord-secret-test-value-never-leaked  "
+  ch_overview(core, "st1", "{\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let open_in = "{\"platform\":\"plugin\",\"plugin\":{\"pluginId\":\"monoid.connect.discord\",\"kind\":\"discord\",\"label\":\"Discord\",\"summary\":\"Discord bridge\",\"secretKeys\":[{\"key\":\"bot_token\",\"label\":\"Discord bot token\"}]}}"
+  let opened = fm_flow_ok(core, 1, "connect.flow.open", "plug", open_in)
+  ch_must(ch_s(opened, "step") == "pluginCreds" && ch_s(opened, "platform") == "plugin" && ch_s(opened, "back") == "close", "preset plugin opens on pluginCreds: " + base_codec::json_stringify(opened))
+  ch_must(ch_text(opened, ["plugin", "canVerify"]) == "false" && ch_text(opened, ["plugin", "verified"]) == "false", "cannot verify before secrets filled")
+  let cid1 = ch_text(opened, ["plugin", "connectId"])
+  ch_must(cid1.starts_with("discord-") && !cid1.starts_with("plugin:") && cid1 != "discord-1", "generated connectId is unique non-counter slug: " + cid1)
+
+  let _ = ch_ok(core, 2, "connect.flow.edit", fm_form_params("plug", "{\"plugin\":{\"secrets\":{\"bot_token\":\"" + secret + "\"}}}"))
+  let filled = fm_form_topic(core, 3, "connectFlow", "plug")
+  ch_must(!base_codec::json_stringify(filled).contains(secret) && !base_codec::json_stringify(filled).contains("discord-secret-test-value-never-leaked"), "secrets must never be emitted in connectFlow topic")
+  ch_must(ch_text(filled, ["plugin", "canVerify"]) == "true", "can verify after secret entered")
+
+  // In-flight verify invalidated when secret changes before response arrives.
+  let _ = ch_call(core, 4, "connect.flow.verify", fm_form_params("plug", "{}"))
+  let _ = rt.run_ready()
+  let vbody = st1.body_of("POST", "/connects/plugin/verify")
+  ch_must(st1.count("POST", "/connects/plugin/verify") == 1, "verify hits POST /connects/plugin/verify")
+  ch_must(vbody.contains("\"pluginId\":\"monoid.connect.discord\"") && vbody.contains("\"bot_token\":\"" + secret + "\""), "verify body preserves raw whitespace in secret: " + vbody)
+  let _ = ch_ok(core, 5, "connect.flow.edit", fm_form_params("plug", "{\"plugin\":{\"secrets\":{\"bot_token\":\"" + secret + "x\"}}}"))
+  st1.answer("POST", "/connects/plugin/verify", 200, "{\"ok\":true,\"botId\":\"12345\",\"botName\":\"Stale Bot\",\"team\":\"Example Guild\",\"fingerprint\":\"fp0\",\"detail\":\"\",\"code\":\"\"}")
+  let _ = rt.run_ready()
+  let stale = fm_form_topic(core, 6, "connectFlow", "plug")
+  ch_must(ch_text(stale, ["plugin", "verified"]) == "false" && !base_codec::json_stringify(stale).contains("Stale Bot"), "stale verify response ignored after edit: " + base_codec::json_stringify(stale))
+
+  // Restore secret, verify ok:false echoing secret is scrubbed from connectFlow JSON AND callback wire event.
+  let _ = ch_ok(core, 7, "connect.flow.edit", fm_form_params("plug", "{\"plugin\":{\"secrets\":{\"bot_token\":\"" + secret + "\"}}}"))
+  let _ = core.drain_pending_wire_events()
+  let _ = ch_call(core, 8, "connect.flow.verify", fm_form_params("plug", "{}"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/connects/plugin/verify", 200, "{\"ok\":false,\"detail\":\"invalid token " + secret + "\"}")
+  let _ = rt.run_ready()
+  let wire_ok = core.drain_pending_wire_events()
+  let mut saw_ok_event = false
+  for ev in wire_ok {
+    if ev.0.contains("\"id\":8") && ev.0.contains("\"ok\"") {
+      saw_ok_event = true
+      ch_must(!ev.0.contains("discord-secret-test-value-never-leaked"), "ok:false callback event leaked secret: " + ev.0)
+    }
+  }
+  ch_must(saw_ok_event, "expected callback ok event for call 8")
+  let scrubbed_ok = fm_form_topic(core, 9, "connectFlow", "plug")
+  let scrubbed_ok_json = base_codec::json_stringify(scrubbed_ok)
+  ch_must(!scrubbed_ok_json.contains("discord-secret-test-value-never-leaked") && ch_text(scrubbed_ok, ["plugin", "verified"]) == "false", "ok:false echoed secret scrubbed: " + scrubbed_ok_json)
+  ch_must(ch_text(scrubbed_ok, ["plugin", "error"]) == i18n::tr("zh", "web-pages.connect.plugin.verifyFailed"), "scrubbed fallback localized: " + scrubbed_ok_json)
+
+  // HTTP 400 echoing secret is scrubbed from connectFlow JSON, callback wire error, AND doing topic.
+  let _ = core.drain_pending_wire_events()
+  let _ = ch_call(core, 10, "connect.flow.verify", fm_form_params("plug", "{}"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/connects/plugin/verify", 400, "{\"error\":\"rejected " + secret + "\"}")
+  let _ = rt.run_ready()
+  let wire_after = core.drain_pending_wire_events()
+  let mut saw_err_event = false
+  for ev in wire_after {
+    if ev.0.contains("\"id\":10") && ev.0.contains("\"error\"") {
+      saw_err_event = true
+      ch_must(!ev.0.contains("discord-secret-test-value-never-leaked"), "callback error event leaked secret: " + ev.0)
+    }
+  }
+  ch_must(saw_err_event, "expected callback error event for call 10")
+  let doing_rows = core.doing.shown()
+  ch_must(doing_rows.length() > 0, "expected failed doing row for call 10")
+  for dr in doing_rows {
+    ch_must(!dr.error.unwrap_or("").contains("discord-secret-test-value-never-leaked"), "doing row leaked secret: " + dr.error.unwrap_or(""))
+  }
+  let scrubbed_err = fm_form_topic(core, 11, "connectFlow", "plug")
+  ch_must(!base_codec::json_stringify(scrubbed_err).contains("discord-secret-test-value-never-leaked"), "HTTP 400 echoed secret scrubbed: " + base_codec::json_stringify(scrubbed_err))
+
+  // Now verify succeeds.
+  let _ = ch_call(core, 12, "connect.flow.verify", fm_form_params("plug", "{}"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/connects/plugin/verify", 200, "{\"ok\":true,\"botId\":\"12345\",\"botName\":\"Helper Bot\",\"team\":\"Example Guild\",\"fingerprint\":\"fp1\",\"detail\":\"\",\"code\":\"\"}")
+  let _ = rt.run_ready()
+  let verified = fm_form_topic(core, 13, "connectFlow", "plug")
+  ch_must(ch_text(verified, ["plugin", "verified"]) == "true" && ch_text(verified, ["plugin", "identity", "botName"]) == "Helper Bot", "verified identity stored: " + base_codec::json_stringify(verified))
+
+  let _ = ch_ok(core, 14, "connect.flow.go", fm_form_params("plug", "{\"to\":\"pluginBind\"}"))
+  let bound = fm_form_topic(core, 15, "connectFlow", "plug")
+  ch_must(ch_s(bound, "step") == "pluginBind" && ch_s(bound, "back") == "pluginCreds", "moved to pluginBind: " + base_codec::json_stringify(bound))
+
+  // First PUT fails; retry reuses the exact same connectId and preserves raw whitespace.
+  let cpath = "/connects/" + cid1
+  let _ = ch_call(core, 16, "connect.flow.create", fm_form_params("plug", "{}"))
+  let _ = rt.run_ready()
+  let cbody = st1.body_of("PUT", cpath)
+  ch_must(st1.count("PUT", cpath) == 1 && !cpath.starts_with("/connects/plugin:"), "create hits PUT /connects/:id without plugin: prefix: " + cpath)
+  ch_must(cbody.contains("\"kind\":\"plugin\"") && cbody.contains("\"pluginId\":\"monoid.connect.discord\"") && cbody.contains("\"botName\":\"Helper Bot\"") && cbody.contains("\"bot_token\":\"" + secret + "\""), "PUT body matches host_connects and preserves whitespace: " + cbody)
+  st1.answer("PUT", cpath, 500, "{\"error\":\"try again\"}")
+  let _ = rt.run_ready()
+  let _ = ch_call(core, 17, "connect.flow.create", fm_form_params("plug", "{}"))
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", cpath) == 2, "retry reuses same connectId: " + cpath)
+  st1.answer("PUT", cpath, 200, "{\"id\":\"" + cid1 + "\"}")
+  let _ = rt.run_ready()
+  let done = fm_form_topic(core, 18, "connectFlow", "plug")
+  ch_must(ch_s(done, "step") == "done", "wizard finishes at done: " + base_codec::json_stringify(done))
+
+  // Second draft gets a distinct connectId; switching away clears plugin draft and secrets.
+  ch_overview(core, "st1", "{\"feishuRegistrations\":[],\"connects\":[{\"id\":\"" + cid1 + "\"}],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let _ = ch_ok(core, 19, "connect.flow.open", fm_form_params("plug2", "{}"))
+  let _ = ch_ok(core, 20, "connect.flow.edit", fm_form_params("plug2", "{\"plugin\":{\"pluginId\":\"monoid.connect.discord\",\"kind\":\"discord\",\"label\":\"Discord\",\"secretKeys\":[{\"key\":\"bot_token\",\"label\":\"Token\"}]}}"))
+  let _ = ch_ok(core, 21, "connect.flow.go", fm_form_params("plug2", "{\"to\":\"pluginCreds\"}"))
+  let p2 = fm_form_topic(core, 22, "connectFlow", "plug2")
+  let cid2 = ch_text(p2, ["plugin", "connectId"])
+  ch_must(ch_s(p2, "platform") == "plugin" && ch_s(p2, "step") == "pluginCreds", "go pluginCreds keeps platform=plugin: " + base_codec::json_stringify(p2))
+  ch_must(cid2 != cid1 && cid2.starts_with("discord-"), "second draft gets distinct connectId: " + cid2 + " vs " + cid1)
+  let _ = ch_ok(core, 23, "connect.flow.edit", fm_form_params("plug2", "{\"plugin\":{\"secrets\":{\"bot_token\":\"temp-secret\"}}}"))
+  let _ = ch_ok(core, 24, "connect.flow.go", fm_form_params("plug2", "{\"to\":\"back\"}"))
+  let back_plat = fm_form_topic(core, 25, "connectFlow", "plug2")
+  ch_must(ch_s(back_plat, "step") == "platform" && ch_s(back_plat, "platform") == "slack" && present::cj_none(present::cj_at(back_plat, "plugin")), "going back to platform resets platform=slack and clears plugin draft: " + base_codec::json_stringify(back_plat))
+  let _ = ch_ok(core, 26, "connect.flow.edit", fm_form_params("plug2", "{\"platform\":\"slack\"}"))
+  let to_slack = fm_form_topic(core, 27, "connectFlow", "plug2")
+  ch_must(ch_s(to_slack, "platform") == "slack" && present::cj_none(present::cj_at(to_slack, "plugin")), "switching to slack clears plugin draft: " + base_codec::json_stringify(to_slack))
+
+  // Explicit connectId colliding with existing overview.connects is regenerated to avoid silent overwrite.
+  ch_overview(core, "st1", "{\"connects\":[{\"id\":\"taken-id\"}],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let dup_open = fm_flow_ok(core, 28, "connect.flow.open", "plugdup", "{\"platform\":\"plugin\",\"plugin\":{\"pluginId\":\"monoid.connect.discord\",\"kind\":\"discord\",\"label\":\"Discord\",\"connectId\":\"taken-id\",\"secretKeys\":[{\"key\":\"bot_token\",\"label\":\"Token\"}]}}")
+  let dup_cid = ch_text(dup_open, ["plugin", "connectId"])
+  ch_must(dup_cid != "taken-id" && dup_cid.starts_with("taken-id-"), "colliding explicit connectId avoided: " + dup_cid)
+
+  // Member role cannot verify plugin connects (canVerify=false, verify refused, 0 POSTs).
+  let mrt = effect::Runtime::new()
+  let mst = ChStation::new()
+  let msim = SimAccountDb::new(mrt)
+  let mdb = match sql::Sql::open(msim.sh, "acct-choose-member") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let mcore = ClientCore::new(CH_WS, ch_st("st1"), mrt, mdb, mst.transport(), fn() -> Unit {})
+  let _ = mcore.set_db_account_sub("u-alice")
+  match mcore.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "member")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ch_must(false, "member me committed")
+  }
+  mcore.set_viewer("lin@example.com", sub="u-alice", role="member")
+  let mraw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = mcore.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(mraw), base_codec::json_int64(1000L)])
+  ch_overview(mcore, "st1", "{\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let _ = fm_flow_ok(mcore, 1, "connect.flow.open", "mplug", open_in)
+  let _ = ch_ok(mcore, 2, "connect.flow.edit", fm_form_params("mplug", "{\"plugin\":{\"secrets\":{\"bot_token\":\"member-tok\"}}}"))
+  let mview = fm_form_topic(mcore, 3, "connectFlow", "mplug")
+  ch_must(ch_text(mview, ["plugin", "canVerify"]) == "false", "member cannot verify plugin: " + base_codec::json_stringify(mview))
+  let _ = mcore.drain_pending_wire_events()
+  let _ = ch_call(mcore, 4, "connect.flow.verify", fm_form_params("mplug", "{}"))
+  let _ = mrt.run_ready()
+  ch_must(mst.count("POST", "/connects/plugin/verify") == 0, "member verify must not hit station")
+
+  // Direct connect.pluginVerify (HTTP 200 ok:false + HTTP 400) and connect.put (HTTP 400) scrub both callback and doing.
+  let d_secret = "direct-plugin-secret-never-leaked"
+  let _ = core.drain_pending_wire_events()
+  let _ = ch_call(core, 30, "connect.pluginVerify", "{\"station\":\"" + ch_st("st1") + "\",\"pluginId\":\"monoid.connect.discord\",\"secrets\":{\"bot_token\":\"" + d_secret + "\"}}")
+  let _ = rt.run_ready()
+  st1.answer("POST", "/connects/plugin/verify", 200, "{\"ok\":false,\"detail\":\"bad " + d_secret + "\",\"error\":\"echo " + d_secret + "\"}")
+  let _ = rt.run_ready()
+  let mut saw_d_ok = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":30") {
+      saw_d_ok = true
+      ch_must(!ev.0.contains(d_secret), "direct pluginVerify ok:false leaked secret: " + ev.0)
+    }
+  }
+  ch_must(saw_d_ok, "expected direct pluginVerify ok:false event")
+
+  let _ = ch_call(core, 31, "connect.pluginVerify", "{\"station\":\"" + ch_st("st1") + "\",\"pluginId\":\"monoid.connect.discord\",\"secrets\":{\"bot_token\":\"" + d_secret + "\"}}")
+  let _ = rt.run_ready()
+  st1.answer("POST", "/connects/plugin/verify", 400, "{\"error\":\"rejected " + d_secret + "\"}")
+  let _ = rt.run_ready()
+  let mut saw_d_err = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":31") && ev.0.contains("\"error\"") {
+      saw_d_err = true
+      ch_must(!ev.0.contains(d_secret), "direct pluginVerify 400 leaked secret: " + ev.0)
+    }
+  }
+  ch_must(saw_d_err, "expected direct pluginVerify 400 event")
+  for dr in core.doing.shown() {
+    ch_must(!dr.error.unwrap_or("").contains(d_secret), "direct pluginVerify doing row leaked secret: " + dr.error.unwrap_or(""))
+  }
+
+  let _ = ch_call(core, 32, "connect.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"d-put-1\",\"input\":{\"kind\":\"plugin\",\"plugin\":{\"pluginId\":\"monoid.connect.discord\",\"secrets\":{\"bot_token\":\"" + d_secret + "\"}}}}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/connects/d-put-1", 400, "{\"error\":\"put failed " + d_secret + "\"}")
+  let _ = rt.run_ready()
+  let mut saw_p_err = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":32") && ev.0.contains("\"error\"") {
+      saw_p_err = true
+      ch_must(!ev.0.contains(d_secret), "direct connect.put 400 leaked secret: " + ev.0)
+    }
+  }
+  ch_must(saw_p_err, "expected direct connect.put 400 event")
+  for dr in core.doing.shown() {
+    ch_must(!dr.error.unwrap_or("").contains(d_secret), "direct connect.put doing row leaked secret: " + dr.error.unwrap_or(""))
+  }
+
+  // Queued connect.put on the same connectId (behind an in-flight enable/disable put) scrubs both callback and doing.
+  let q_secret = "queued-plugin-secret-never-leaked"
+  let _ = core.drain_pending_wire_events()
+  let _ = ch_call(core, 40, "connect.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"q-put-1\",\"input\":{\"enabled\":false}}")
+  let _ = rt.run_ready()
+  let _ = ch_call(core, 41, "connect.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"q-put-1\",\"input\":{\"kind\":\"plugin\",\"plugin\":{\"pluginId\":\"monoid.connect.discord\",\"secrets\":{\"bot_token\":\"" + q_secret + "\"}}}}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/connects/q-put-1") == 1, "second put must queue behind first on same connectId")
+  st1.answer("PUT", "/connects/q-put-1", 200, "{\"id\":\"q-put-1\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/connects/q-put-1") == 2, "queued put dispatched after first answered")
+  st1.answer("PUT", "/connects/q-put-1", 400, "{\"error\":\"queued put failed " + q_secret + "\"}")
+  let _ = rt.run_ready()
+  let mut saw_q_err = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":41") && ev.0.contains("\"error\"") {
+      saw_q_err = true
+      ch_must(!ev.0.contains(q_secret), "queued connect.put 400 callback leaked secret: " + ev.0)
+    }
+  }
+  ch_must(saw_q_err, "expected queued connect.put 400 callback event")
+  let mut saw_q_doing = false
+  for dr in core.doing.shown() {
+    if dr.call == "connect.put" && dr.stage == "failed" {
+      saw_q_doing = true
+      ch_must(!dr.error.unwrap_or("").contains(q_secret), "queued connect.put doing row leaked secret: " + dr.error.unwrap_or(""))
+    }
+  }
+  ch_must(saw_q_doing, "expected failed doing row for queued connect.put")
+}
+
 test "profile.flow: a draft's rules: another provider begins anew, a wrong one takes nothing, typing clears why it failed, no edit while it is added, let go of as it is closed and with its workspace" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

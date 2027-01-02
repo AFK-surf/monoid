@@ -191,11 +191,12 @@ fn cache_move(db : sql::Sql, gen : Int64, key : String, found : Option[MovedTo])
 pub fn get_moved_i64(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedToI64]] {
   let key = open_reads_key(station, session)
   if cached_move_i64(db, key) is Some(hit) { return sql::SqlResult::Ok(hit) }
-  let gen = db.table_generation("moved")
+  let g = DbGuard::new(["moved"])
+  let gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
   let result = row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedToI64 {
     MovedToI64::{ station: r.col_text(0), thread: r.col_opt_int64(1), there: r.col_opt_int64(2), at: r.col_opt_int64(3), came: r.col_int(4) != 0 }
   })
-  if result is sql::SqlResult::Ok(found) {
+  if result is sql::SqlResult::Ok(found) && g.is_current(db) {
     cache_move_i64(db, gen, key, found)
   }
   result
@@ -344,6 +345,18 @@ pub fn resolve_chat_now(
   }
 }
 
+fn distinct_moved_pairs(targets : Array[(String, String)]) -> Array[(String, String)] {
+  let pairs : Array[(String, String)] = []
+  let asked : Map[String, Bool] = Map::new()
+  for pair in targets {
+    let k = pair.0 + "\u{1}" + pair.1
+    if asked.contains(k) { continue }
+    asked.set(k, true)
+    pairs.push(pair)
+  }
+  pairs
+}
+
 /// Resolve the stations of the opened chats together. UNION visits each station
 /// once per starting pair. A cycle has no terminal station, as in resolve_chat_now.
 /// The walk starts at each pair's first move (`moved` by its key), so a pair never moved, as most are, costs one
@@ -353,15 +366,7 @@ pub fn resolve_chat_now(
 pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
   if targets.length() == 0 { return sql::SqlResult::Ok(out) }
-  let pairs : Array[(String, String)] = []
-  let asked : Map[String, Bool] = Map::new()
-  for pair in targets {
-    let k = pair.0 + "\u{1}" + pair.1
-    if asked.contains(k) { continue }
-    asked.set(k, true)
-    pairs.push(pair)
-  }
-  let (single, params) = opened_key_params(pairs)
+  let (single, params) = opened_key_params(distinct_moved_pairs(targets))
   let stmt = if single { sql_moved_stations_for_station() } else { sql_moved_stations_for() }
   match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
     out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2))
@@ -675,6 +680,27 @@ pub fn moved_station_snapshots(db : sql::Sql, stations : Array[String]) -> sql::
   sql::SqlResult::Ok(out)
 }
 
+/// Non-recursive 1-hop lookup returning `(result, sql_count)`. On any multi-hop/cycle row, discards `out` and re-runs
+/// `moved_stations_for` over the original distinct `pairs` for single-snapshot consistency.
+pub fn moved_stations_flat(db : sql::Sql, targets : Array[(String, String)]) -> (sql::SqlResult[Map[String, String]], Int) {
+  let out : Map[String, String] = Map::new()
+  if targets.length() == 0 { return (sql::SqlResult::Ok(out), 0) }
+  let pairs = distinct_moved_pairs(targets)
+  let (single, params) = opened_key_params(pairs)
+  let stmt = if single {
+    "SELECT m.station, m.session, m.there_station, EXISTS(SELECT 1 FROM moved n WHERE n.station = m.there_station AND n.session = m.session) FROM json_each(?2) AS k CROSS JOIN moved AS m WHERE m.station = ?1 AND m.session = k.value"
+  } else {
+    "SELECT m.station, m.session, m.there_station, EXISTS(SELECT 1 FROM moved n WHERE n.station = m.there_station AND n.session = m.session) FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.station = k.value ->> 0 AND m.session = k.value ->> 1"
+  }
+  let mut need_chain = false
+  let res = db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    if r.col_int(3) != 0 { need_chain = true } else { out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2)) }
+    !need_chain
+  })
+  if res is sql::SqlResult::Err(e) { return (sql::SqlResult::Err(e), 1) }
+  if !need_chain { (sql::SqlResult::Ok(out), 1) } else { (moved_stations_for(db, pairs), 2) }
+}
+
 /// Nonempty, distinct misses. Only mixed batches need a station on every key.
 fn opened_key_params(keys : Array[(String, String)]) -> (Bool, Array[sql::SqlParam]) {
   let station = keys[0].0
@@ -740,15 +766,18 @@ fn move_sessions(db : sql::Sql, asks : Array[ChatLocation]) -> sql::SqlResult[Ar
     }
   }
   if pairs.length() > 0 {
-    let gen = db.table_generation("moved")
+    let g = DbGuard::new(["moved"])
+    let gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
     match db.query_each(sql_moved_threads_many(), move_pairs_param(pairs), fn(r : sql::SqlRow) -> Bool {
       sessions[indices[r.col_int(0)]] = r.col_opt_text(1)
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        for j, key in keys {
-          row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, sessions[indices[j]])
+        if g.is_current(db) {
+          for j, key in keys {
+            row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, sessions[indices[j]])
+          }
         }
       }
     }
@@ -794,7 +823,8 @@ pub fn resolve_chats_now(db : sql::Sql, asks : Array[ChatLocation]) -> sql::SqlR
     }
   }
   if pending.length() == 0 { return sql::SqlResult::Ok(out) }
-  let gen = db.table_generation("moved")
+  let g = DbGuard::new(["moved"])
+  let gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
   let edges : Map[String, MovedTo] = Map::new()
   match db.query_each(sql_moved_edges(), move_pairs_param(pairs), fn(r : sql::SqlRow) -> Bool {
     edges.set(open_reads_key(r.col_text(0), r.col_text(1)), MovedTo::{

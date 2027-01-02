@@ -767,21 +767,86 @@ test "file_sidecar Top2 directed unwatched scan, zero-hit bound, nested pruning,
     }
     debug_assert(!so2.sidecar_used && so2.sidecar_fallback == "empty_incomplete", "unwatched_ready=false falls back honestly")
 
-    // (4c) meta.capped=1 (source_incomplete=true) even with unwatched_ready=true -> honest FellBack("empty_incomplete").
+    // (4c) meta.capped=1 only (no watch/unwatched overflow, unwatched_ready=true) -> honest Used([], left=true, cut=true, source_incomplete=true), no depth-0 walk fallback.
     GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([unw, unw_sib])
     let db_m = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
     let _ = db_m.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('capped', '1')")
     db_m.close()
-    let (_, sm1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+    match file_search_try_sidecar(gen1, home, [], ["top2metacapped"], 5, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::Used(ps, ml, mc, m_inc) => debug_assert(ps.length() == 0 && ml && mc && m_inc, "meta.capped=1 only returns Used([], left=true, cut=true, source_incomplete=true)")
+      _ => panic("expected Used([], true, true, true) for meta.capped=1 only")
+    }
+    let (rm1, sm1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
       Ok(x) => x; Err(e) => panic(e)
     }
-    debug_assert(!sm1.sidecar_used && sm1.sidecar_fallback == "empty_incomplete", "meta.capped=1 falls back honestly even when unwatched snapshot is ready")
+    debug_assert(sm1.sidecar_used && sm1.sidecar_fallback == "" && sm1.cut && !sm1.complete && sm1.visited == 0 && file_search_group_hit_count(rm1) == 0, "meta.capped=1 skips walk_fallback and empty_ranked honestly")
+    let gate_mc : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre_mc = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["top2metacapped"]), 5, stop, dl(), None, true, gate_mc, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (rmp, _, smp) = file_search_finish_preflight(pre_mc, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(smp.sidecar_used && smp.sidecar_fallback == "" && smp.cut && !smp.complete && !smp.from_cache && smp.visited == 0 && file_search_group_hit_count(rmp) == 0, "parallel meta.capped=1 skips walk_fallback and stays incomplete+uncached")
+    // meta.capped=1 with watch_overflow=true, unwatched_overflow=true, or unwatched_ready=false -> still FellBack("empty_incomplete").
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=true)
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([unw, unw_sib])
+    let (_, sm_wo) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sm_wo.sidecar_used && sm_wo.sidecar_fallback == "empty_incomplete", "meta.capped=1 + watch_overflow=true still falls back honestly")
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], overflow=true)
+    let (_, sm_uo) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sm_uo.sidecar_used && sm_uo.sidecar_fallback == "empty_incomplete", "meta.capped=1 + unwatched_overflow=true still falls back honestly")
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false)
+    let (_, sm_ur) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sm_ur.sidecar_used && sm_ur.sidecar_fallback == "empty_incomplete", "meta.capped=1 + watch_capped=true + unwatched_ready=false still falls back honestly")
+    // watch_capped=false clears unwatched_ready=false (no unwatched dirs exist); meta.capped=1 only still skips depth-0 walk fallback.
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+    match file_search_try_sidecar(gen1, home, [], ["top2metacapped"], 5, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::Used(ps, ml, mc, m_inc) => debug_assert(ps.length() == 0 && ml && mc && m_inc, "watch_capped=false + meta.capped=1 returns Used([], true, true, true)")
+      _ => panic("expected Used([], true, true, true) for watch_capped=false + meta.capped=1")
+    }
+    let (rm_nc, sm_nc) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sm_nc.sidecar_used && sm_nc.sidecar_fallback == "" && sm_nc.cut && !sm_nc.complete && !sm_nc.from_cache && sm_nc.visited == 0 && file_search_group_hit_count(rm_nc) == 0, "watch_capped=false + meta.capped=1 skips walk_fallback with visited=0")
+    let (rm_nc2, sm_nc2) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sm_nc2.sidecar_used && sm_nc2.sidecar_fallback == "" && sm_nc2.cut && !sm_nc2.complete && !sm_nc2.from_cache && sm_nc2.visited == 0 && file_search_group_hit_count(rm_nc2) == 0, "watch_capped=false + meta.capped=1 second same-key query stays uncached")
+    // Atomic post-query recheck helper covers ready/overflow/unwatched states.
+    let mc_live = FileSidecarLiveState::new()
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects unready")
+    mc_live.set(true, false, watch_capped=false)
+    debug_assert(mc_live.is_meta_cap_ok(), "is_meta_cap_ok accepts ready uncapped")
+    mc_live.set(true, true, watch_capped=false)
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects watch_overflow")
+    mc_live.set(true, false, watch_capped=true)
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects watch_capped without unwatched_ready")
+    mc_live.set_unwatched([], overflow=true)
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects unwatched_overflow")
+    mc_live.set_unwatched([unw])
+    debug_assert(mc_live.is_meta_cap_ok(), "is_meta_cap_ok accepts watch_capped with ready unwatched")
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
 
     // (4d) P2-5c: real note_unwatched when a new subdir is created under watched dir while watch_capped=true.
     let db_um = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
     let _ = db_um.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('capped', '0')")
     db_um.close()
     GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([unw, unw_sib])
+    // UsedWalked([], true, true, false) from directed scan deadline still triggers empty_ranked when walk_left() > 0L.
+    let er_state = FileSearchState::new()
+    let er_asker = FileSearchAsker::{ workspace: "", home: true, scopes: ["write"], typist: None, again: true }
+    let mut saw_uw_er = false
+    for k in 1..<40 {
+      let nc = Mutex::new(0)
+      let step_now = fn() -> Int64 { let n = nc.lock(); nc.set(n + 1); nc.unlock(); if n >= k { 7000L } else { 1000L } }
+      let (_, s_er) = file_search_query(er_state, home, [data], [], false, ["top2nonexistentword"], er_asker, 5, stop, step_now, walk_ms=5000L, until_ms=None, world=Some(w), file_sidecar_db=gen1, file_sidecar_live_ready=None)
+      if !s_er.sidecar_used && s_er.sidecar_fallback == "empty_ranked" { saw_uw_er = true; break }
+    }
+    debug_assert(saw_uw_er, "UsedWalked([], true, true, false) preserves empty_ranked fallback")
     let live_new_dir = watched_bulk + "/live_new_sub"
     let live_new_file = live_new_dir + "/live_new.txt"
     let _ = station_sys::mkdir_p(live_new_dir)

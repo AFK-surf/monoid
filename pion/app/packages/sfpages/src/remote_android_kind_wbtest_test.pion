@@ -27,11 +27,19 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
       ("id", codec::Json::String(id)),
       ("kind", codec::Json::String("simulator")),
       ("title", codec::Json::String(title)),
+      ("width", codec::Json::Number(0.0, Option::None)),
+      ("height", codec::Json::Number(0.0, Option::None)),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ]))
   }
   let src = sfbase::made_source(topic=fn(name, _) {
     if name == "screens" {
       Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("outdated", codec::Json::False),
+        ("control", codec::Json::True),
+        ("known", codec::Json::True),
+        ("confirmed", codec::Json::True),
         ("screens", codec::Json::Array([
           screen("android:FA8", "FA8 · Android 14"),
           screen("android:FA8-blank", ""),
@@ -208,6 +216,10 @@ test "remote_row_open strips synthesized screens titles so bookmarks localize an
         ("id", codec::Json::String(id)),
         ("kind", codec::Json::String(kind)),
         ("title", codec::Json::String(title)),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", codec::Json::String("")),
+        ("link", codec::Json::String("")),
       ]))
     }
     let live_override : signals::Ref[Map[String, String]] = signals::ref_new(Map::new())
@@ -220,6 +232,10 @@ test "remote_row_open strips synthesized screens titles so bookmarks localize an
           }
         }
         Some(codec::Json::Object(collections::ordered_map_from_array([
+          ("outdated", codec::Json::False),
+          ("control", codec::Json::True),
+          ("known", codec::Json::True),
+          ("confirmed", codec::Json::True),
           ("screens", codec::Json::Array([
             screen_json("browser:BC1", "browser", pick("browser:BC1", browser_word)),
             screen_json("android:emulator-5554", "simulator", pick("android:emulator-5554", android_word)),
@@ -462,7 +478,7 @@ test "ScreenPage::said_title and screen_blocked_node use screen kind fallback in
 }
 
 ///|
-test "remote_row_tab and switch_screen_to strip synthesized fallback titles" {
+test "switch_screen_to strips synthesized fallback titles" {
   sf::presenters_reset()
   sfbase::reset()
   sf::set_words(sfbase::fill)
@@ -480,32 +496,6 @@ test "remote_row_tab and switch_screen_to strip synthesized fallback titles" {
       ("simulator:UDID-1", sf::t("core-views.screen.kind.simulator")),
     ]
     for c in cases {
-      let row = RemoteRow::{
-        key: "s/ws1/st1/" + c.0,
-        station: "ws1/st1",
-        kind: if c.0.starts_with("browser:") { "browser" } else { "simulator" },
-        id: c.0,
-        icon: if c.0.starts_with("browser:") { "web" } else { "phone" },
-        title: c.1,
-        under: "",
-        machine: "",
-        status: "",
-        agent: false,
-        lit: false,
-        mine: false,
-        closable: false,
-        cwd: "",
-        watch: false,
-        last: false,
-      }
-      match remote_row_tab(row) {
-        sfbase::RemoteTab::Screen(at) if at.screen == c.0 && at.title == "" => ()
-        _ => {
-          sfbase::shell.v = prev_shell
-          sf::set_language(Option::None)
-          panic("[\{lang}] remote_row_tab(\{c.0}, \{c.1}) kept synthesized title")
-        }
-      }
       opened.v = Option::None
       switch_screen_to(s, u, c.0, c.1, false)
       match opened.v {
@@ -517,33 +507,7 @@ test "remote_row_tab and switch_screen_to strip synthesized fallback titles" {
         }
       }
     }
-    // Explicit title stays intact on both paths.
-    let explicit_row = RemoteRow::{
-      key: "s/ws1/st1/android:pixel8",
-      station: "ws1/st1",
-      kind: "simulator",
-      id: "android:pixel8",
-      icon: "phone",
-      title: "Pixel 8",
-      under: "",
-      machine: "",
-      status: "",
-      agent: false,
-      lit: false,
-      mine: false,
-      closable: false,
-      cwd: "",
-      watch: false,
-      last: false,
-    }
-    match remote_row_tab(explicit_row) {
-      sfbase::RemoteTab::Screen(at) if at.title == "Pixel 8" => ()
-      _ => {
-        sfbase::shell.v = prev_shell
-        sf::set_language(Option::None)
-        panic("[\{lang}] remote_row_tab lost explicit title")
-      }
-    }
+    // Explicit title stays intact.
     opened.v = Option::None
     switch_screen_to(s, u, "android:pixel8", "Pixel 8", false)
     match opened.v {

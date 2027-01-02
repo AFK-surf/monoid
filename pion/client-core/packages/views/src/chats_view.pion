@@ -650,12 +650,15 @@ pub fn project_chats(
     list.db_id = db.id
     list.db_ref = Some(db)
   }
-  let gen = db.table_generation("chat")
+  let g_tables = ["chat"]
+  let tag_idx = if filter.tag.is_some() { g_tables.push("chat_tag"); g_tables.length() - 1 } else { -1 }
+  let moved_idx = if paging.is_some() { g_tables.push("moved"); g_tables.length() - 1 } else { -1 }
+  let gens_g = store::DbGuard::new(g_tables, require_trusted=false, allow_read_only=true)
+  let gen = if gens_g.settle(db) is store::DbSettle::Reset { gens_g.gens[0] } else { -1L }
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
     list.growing_window(db, gen, station_addrs, mine_only, window_limit, arc_apart)
   } else { None }
-  let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
-  let moved_gen = if paging.is_some() { db.table_generation("moved") } else { -1L }
+  let (tag_gen, moved_gen) = (gens_g.gen_at(tag_idx), gens_g.gen_at(moved_idx))
   let previous = if paging.is_some() && changed_keys.is_none() {
     list.take_groups(db, gen, moved_gen, tag_gen, station_addrs, mine_only, hidden_mode, watching_only, store_filter)
   } else { None }

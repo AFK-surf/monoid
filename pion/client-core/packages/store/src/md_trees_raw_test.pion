@@ -230,3 +230,54 @@ test "md-store: preload deduplicates non-adjacent duplicate missing keys before 
   mtr_must(md2.read.length() == md.read.length(), "same read cache size as unique preload")
   mtr_must(md2.read.get(old_ka) is Some(Some(_)) && md2.read.get(old_kb) is Some(None), "same older entries as unique preload")
 }
+
+test "md-store: preload sends 2 current keys and 32 older keys for 100x alternating A/B misses" {
+  let fake = FakeDb::new()
+  let many_lens : Array[Int] = []
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" && base_codec::json_get(args, "sql") is Some(base_codec::Json::Str(q)) && q == sql_md_many() {
+        match base_codec::json_get(args, "params") {
+          Some(base_codec::Json::Arr(ps)) => if ps.length() > 0 {
+            match ps[0] {
+              base_codec::Json::Str(s) => match base_codec::json_parse(s) {
+                base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => many_lens.push(ks.length())
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      fake.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let md = MdStore::new(db, "ws/a")
+  let ka = md_key("alt miss A")
+  let kb = md_key("alt miss B")
+  let keys : Array[String] = []
+  for _ in 0..<100 {
+    keys.push(ka)
+    keys.push(kb)
+  }
+  md.preload(keys, older=true)
+  mtr_must(many_lens.length() == 2, "expected 2 sql_md_many queries, got " + many_lens.length().to_string())
+  mtr_must(many_lens[0] == 2, "current-key query expected 2 keys, got " + many_lens[0].to_string())
+  mtr_must(many_lens[1] == 32, "older-fallback query expected 32 keys, got " + many_lens[1].to_string())
+  mtr_must(md.read.length() == 34, "read cache expected 2 + 32 entries, got " + md.read.length().to_string())
+  let cached_old = older_md_keys(ka)
+  for _ in 0..<20 {
+    md.preload(cached_old, older=false)
+  }
+  md.read.set(cached_old[15], Some(Kept::{ used: 1L, json: "[]" }))
+  md.preload(cached_old, older=false)
+  mtr_must(many_lens.length() == 2, "cached older=false preload must issue 0 queries")
+}

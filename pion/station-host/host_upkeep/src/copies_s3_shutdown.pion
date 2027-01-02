@@ -1,0 +1,74 @@
+import "host_runtime"
+
+let S3_CLOSE_WAIT_MS : Int64 = 10000L
+
+// `closed` states: 0=running, 1=cold close signalled, 2=handover abort (sticky), 3=cold finish_close settled.
+// Signals S3 shutdown without waiting for a cold-stop drain. On handover (`handover=true`),
+// cancels immediately, closes `wake`, and leaves `UPLOAD_SAMPLER`. Never downgrades 2 -> 1 or 3 -> 1.
+fn S3Backup::begin_close(self : S3Backup, handover : Bool = false) -> Unit {
+  let (prev, next) = self.pending.with_lock(fn(_) {
+    let prev = self.closed.load()
+    let next = if handover { 2 } else if prev == 0 { 1 } else { prev }
+    if next != prev { self.closed.store(next) }
+    (prev, next)
+  })
+  if next == 2 {
+    // (closed before the cancel: the worker makes no new token, skips every target and ends)
+    self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
+    self.wake.close()
+    self.leave_sampler()
+    return
+  }
+  if prev == 0 { self.notify() }
+}
+
+// Waits up to `wait_ms` for the S3 worker to drain after `begin_close(handover=false)`, then
+// cancels if still running and cleans up `wake` and `UPLOAD_SAMPLER`. Safe to call repeatedly.
+fn S3Backup::finish_close(self : S3Backup, wait_ms : Int64 = S3_CLOSE_WAIT_MS) -> Unit {
+  if self.closed.load() == 0 { self.begin_close(handover=false) }
+  let state = self.closed.load()
+  if state == 2 {
+    self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
+    self.wake.close()
+    self.leave_sampler()
+    return
+  }
+  if self.drained.try_recv().is_ok() {
+    self.pending.with_lock(fn(_) {
+      if self.closed.load() == 1 { self.closed.store(3) }
+    })
+    self.wake.close()
+    self.leave_sampler()
+    return
+  }
+  if state != 3 {
+    // Wait even if `running[0]` was pre-cancelled by `reconfigure()` so worker cleanup/unpin completes.
+    let drained = if wait_ms > 0L { self.drained.recv_timeout(wait_ms).is_ok() } else { false }
+    if !drained {
+      self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
+    }
+    self.pending.with_lock(fn(_) {
+      if self.closed.load() == 1 { self.closed.store(3) }
+    })
+  }
+  self.wake.close()
+  self.leave_sampler()
+}
+
+// A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
+// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for: the
+// worker has the second a stop gives what it may leave (host_main loose.pion). A cold stop alone, with no next process
+// to go on, gives the worker its last level, ten seconds at most, before that second begins.
+fn S3Backup::close(self : S3Backup, handover : Bool = false, wait : Bool = true, wait_ms : Int64 = S3_CLOSE_WAIT_MS) -> Unit {
+  self.begin_close(handover=handover)
+  if handover || !wait { return }
+  self.finish_close(wait_ms=wait_ms)
+}
+
+// (a closed worker samples no more round trips: the process-wide sampler would keep it and all it holds to the end;
+// a newer one started since is left in place)
+fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
+  UPLOAD_SAMPLER.with_lock(fn(kept) {
+    if kept.length() > 0 && physical_equal(kept[0], self) { kept.clear() }
+  })
+}

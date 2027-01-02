@@ -261,6 +261,7 @@ fn builtin_tg_station_name(data : String) -> String {
   }
 }
 
+// Fire-and-forget enqueue for pairing replies: called from `on_event` on the driver thread, so blocking would deadlock.
 fn builtin_tg_reply_text(inbox : host_plugins::ConnectInbox, channel : String, text : String) -> Unit {
   let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
   inbox.post_v2(host_plugins::ConnectPostReq::{ channel, thread_id: "", reply_to: "", text, card: "", attachments: [].to_imm() }, reply)

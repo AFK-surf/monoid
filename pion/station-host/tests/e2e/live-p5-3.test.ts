@@ -1083,6 +1083,8 @@ async function search() {
     STILLFAIL_PARTS_DOOR: "1",
     STILLFAIL_LOCAL_ADMIN: "1",
     STILLFAIL_SEARCH_WALK: "1",
+    // Disable background file_sidecar so initial index publish cannot bump switch_gen and invalidate the again=1 cache mid-test.
+    STILLFAIL_FILE_SIDECAR: "0",
     HOME: home,
     STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:9",
   });

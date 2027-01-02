@@ -28,9 +28,22 @@ pub fn memory_of(core : Core, address : String) -> MemoryRead {
 }
 
 ///|
+/// A station's memory (`memory`) parsed as its typed struct (`TypedStationMemory`), from native bus, `last_said`, or JSON wire/fixture.
+pub fn memory_typed(v : Option[codec::Json]) -> Option[core_bus::TypedStationMemory] {
+  (memory_view_read.v)(v)
+}
+
+///|
 /// The global memory's parts: by its headings, as the core reads them.
-pub fn sections_of(m : Option[codec::Json]) -> Array[(String, String, String)] {
-  collections::arr_map(items(field(m, "global"), "sections"), fn(x) { (text(Some(x), "title"), text(Some(x), "text"), text(Some(x), "note")) })
+pub fn sections_of(m : Option[core_bus::TypedStationMemory]) -> Array[(String, String, String)] {
+  match m {
+    Some(mem) =>
+    match mem.global {
+      Some(g) => collections::arr_map(g.sections.items.to_array(), fn(x) { (x.title, x.text, x.note) })
+      None => []
+    }
+    None => []
+  }
 }
 
 ///|

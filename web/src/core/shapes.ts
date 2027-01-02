@@ -735,8 +735,6 @@ export interface PrefsView {
 	 * is in front, kept as `files.tabs` writes it (JSON; the `filesTabs` topic reads it).
 	 */
 	filesTabs?: Record<string, string>;
-	/** The remote workbench's tabs on this device, by workspace (JSON). */
-	remoteTabs?: Record<string, string>;
 	/**
 	 * Folders this person keeps at hand on the files' page, by workspace, on this device: each a station's folder
 	 * (JSON: [{station, path, name}]), whoever else browses there.
@@ -790,6 +788,15 @@ export interface PrefsView {
 	 * `<plugin id>.<name>`: each a string of at most 128 bytes, 32 at most.
 	 */
 	speechConfig?: Record<string, string>;
+	/** The full-duplex voice call provider selected on this device: `codex`, `gemini`, `""` (unset), or absent. */
+	voiceProvider?: string;
+	/**
+	 * Flat settings passed to the selected voice call provider (for example `voice`, `model`): up to 32 keys
+	 * matching `[a-z0-9._-]{1,80}`, each a string (up to 128 UTF-8 bytes), boolean, or safe integer, up to 2048
+	 * serialized UTF-8 bytes total; rejects credential-like key names containing `key`, `token`, `secret`, `password`,
+	 * or `auth`.
+	 */
+	voiceConfig?: Record<string, unknown>;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.

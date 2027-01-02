@@ -16,55 +16,58 @@ import "ui"
 import "utf16"
 import "view"
 
-// From a chat's agent: its station opens the station's card in place of the agent's (Stations.kt
-// openStationPeek: what it says of itself, what is left of its machine, its network, its files, its page); its account
-// opens how it runs in the shared model picker.
+// A chat's station: its card from its own half of the key over the message field (Stations.kt openStationPeek: what it
+// says of itself, what is left of its machine, its network, its files, its page); its agent's sheet, whose account and
+// model open how it runs in the shared model picker.
 
 ///|
-test "an agent's labels and values stay in columns in both languages, including at a larger text size" {
+test "an agent's rows stand in columns in both languages, at a larger text size too: what each is about starts on one line, what there is of it ends on one" {
   for lang in ["zh", "en"] {
     for mode in ["chat-agent", "chat-agent-unsaid"] {
       let t = sfapptest::screen_in(mode, ("phone", 360.0, 844.0, 2, ""), lang, loc="src/sfapp_pages_test/station_peek_test.mbt:9:15-9:68@stillfail")
       for scale in [1.0, 1.3] {
         t.set_font_scale(scale)
         t.frame()
-        let station = collections::arr_filter(t.words(), fn(w) { w.0 == "Station" && w.5 > 0.5 })
-        if !(!station.is_empty()) { panic("assertion failed at station_peek_test.mbt:14: \{lang} \{mode} \{dmath::format_double_shortest(scale)}: Station") }
-        let station_x = station[station.length() - 1].1
-        let labels = if lang == "zh" { ["账号", "历史"] } else { ["Account", "History"] }
-        for label in labels {
-          let words = collections::arr_filter(t.words(), fn(w) { w.0 == label && w.5 > 0.5 })
-          if !(!words.is_empty()) { panic("assertion failed at station_peek_test.mbt:19: \{lang} \{mode} \{dmath::format_double_shortest(scale)}: \{label}") }
-          let x = words[words.length() - 1].1
-          if !((x - station_x).abs() < 0.6) { panic("assertion failed at station_peek_test.mbt:21: \{lang} \{mode} \{dmath::format_double_shortest(scale)}: \{label} and Station") }
+        let at = "\{lang} \{mode} \{dmath::format_double_shortest(scale)}"
+        // (the last drawn so: the sheet's, over the chat's own)
+        let drawn = fn(said : String) {
+          match collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == said && w.5 > 0.5 })) {
+            Some(w) => w
+            None => halt::saying("\{at}: no \{said}", loc="src/sfapp_pages_test/station_peek_test.pion:columns")
+          }
         }
-        let account = if lang == "zh" { "林的 Max · 自动" } else { "林的 Max · auto" }
-        let (account_x, _, _, _) = collections::opt_unwrap(t.rect_of(account))
-        let (history_x, _, _, _) = collections::opt_unwrap(t.rect_of("共工作 1 小时 12 分"))
-        if !((account_x - history_x).abs() < 0.6) { panic("assertion failed at station_peek_test.mbt:26: \{lang} \{mode} \{dmath::format_double_shortest(scale)}: the values") }
+        let rows = if lang == "zh" {
+          [("模型", "Opus 5.5 · High"), ("账号", "林的 Max · 自动"), ("历史", "共工作 1 小时 12 分")]
+        } else {
+          [("Model", "Opus 5.5 · High"), ("Account", "林的 Max · auto"), ("History", "共工作 1 小时 12 分")]
+        }
+        let (label, value) = (drawn(rows[0].0), drawn(rows[0].1))
+        for row in rows {
+          let (l, v) = (drawn(row.0), drawn(row.1))
+          if (l.1 - label.1).abs() >= 0.6 { panic("\{at}: \{row.0} starts at \{l.1}, \{rows[0].0} at \{label.1}") }
+          if (v.1 + v.3 - value.1 - value.3).abs() >= 0.6 { panic("\{at}: \{row.1} ends at \{v.1 + v.3}, \{rows[0].1} at \{value.1 + value.3}") }
+          if (v.2 + v.4 / 2.0 - l.2 - l.4 / 2.0).abs() >= 1.0 { panic("\{at}: \{row.1} not on \{row.0}'s line") }
+        }
       }
     }
   }
 }
 
 ///|
-/// The agent's sheet over the fixture's chat, its station's row tapped: the station's card in its place.
-fn peek_from_agent(calls : Array[sfapptest::Made]) -> ui::Tester {
-  let t = sfapptest::decide_core(calls, "chat-agent", loc="src/sfapp_pages_test/station_peek_test.mbt:35:11-35:43@stillfail")
-  if !(t.find("历史") is Some(_)) { panic("assertion failed at station_peek_test.mbt:36: the agent's card") }
-  t.tap_text("Station")
-  t.run_for(sf::presented_rest() - t.time())
-  // (the agent's own sheet sinking as far as it is tall: any way is over by then)
+/// A chat on a phone, its station's half of the key over the message field pressed: the station's card.
+fn peek_from_chat(calls : Array[sfapptest::Made]) -> ui::Tester {
+  let t = sfapptest::decide_core(calls, "chat", loc="src/sfapp_pages_test/station_peek_test.mbt:35:11-35:43@stillfail")
+  if sf::presenting() { panic("something over the chat") }
+  t.click(.Button, label="Willow")
   t.run_for(ui::move_most_ms)
-  if !(t.find("历史") is Option::None) { panic("assertion failed at station_peek_test.mbt:41: the agent's card went down") }
-  if !(sf::presenting()) { panic("assertion failed at station_peek_test.mbt:42: the station's card came up") }
+  if !sf::presenting() { panic("the station's card came up") }
   t
 }
 
 ///|
-test "an agent's station: its card in place of the agent's, concise RTT badge, used-% meters and action rows" {
+test "a chat's station on a phone: its card from its half of the key over the message field, concise RTT badge, used-% meters and action rows" {
   let calls : Array[sfapptest::Made] = []
-  let t = peek_from_agent(calls)
+  let t = peek_from_chat(calls)
   // compact <= 3 rows: running count + unified used-% resource meters + unified network summary (no duplicate remaining GB row)
   if !(t.find("2 个 agent 正在运行") is Some(_)) { panic("assertion failed at station_peek_test.mbt:51: expected running count") }
   if !(t.find("28%") is Some(_)) { panic("assertion failed at station_peek_test.mbt:52: expected CPU used-%") }
@@ -89,18 +92,18 @@ test "an agent's station: its card in place of the agent's, concise RTT badge, u
 }
 
 ///|
-test "an agent's station's card: 机器详情 opens the station's page, the card gone" {
+test "a chat's station's card: 机器详情 opens the station's page, the card gone" {
   let calls : Array[sfapptest::Made] = []
-  let t = peek_from_agent(calls)
+  let t = peek_from_chat(calls)
   t.tap_text("机器详情")
   if !(!sf::presenting()) { panic("assertion failed at station_peek_test.mbt:72: expected true") }
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1"))) { panic("assertion failed at station_peek_test.mbt:73: expected true") }
 }
 
 ///|
-test "an agent's station's card: 文件 opens its files" {
+test "a chat's station's card: 文件 opens its files" {
   let calls : Array[sfapptest::Made] = []
-  let t = peek_from_agent(calls)
+  let t = peek_from_chat(calls)
   t.tap_text("文件")
   t.run_for(sf::presented_rest() - t.time())
   t.tap_text("查看所有文件")
@@ -318,7 +321,7 @@ test "a machine's card opens its 屏幕 whole at the first press of a run, on a 
     for m in more { all.push(m) }
     settings::obj(all)
   }
-  let screen = settings::obj([("id", settings::str("desktop")), ("kind", settings::str("desktop")), ("title", settings::str("Willow 的屏幕"))])
+  let screen = settings::obj([("id", settings::str("desktop")), ("kind", settings::str("desktop")), ("title", settings::str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", settings::str("")), ("link", settings::str(""))])
   let terminal = settings::obj([("id", settings::str("term-1")), ("by", settings::str("lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", settings::str("/work/proj")), ("looking", codec::Json::Array([]))])
   let kept = fn(name : String) {
     Some(if name == "screens" { said([("control", codec::Json::True), ("screens", codec::Json::Array([screen]))]) } else { said([("open", codec::Json::True), ("terminals", codec::Json::Array([terminal]))]) })
@@ -370,7 +373,6 @@ test "a machine's screen opened from its card beside a chat, the new 远程 on: 
   } }
   sfapp::open_fixture_over("chat-station-tag", src)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:card-screen")
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.run_for(ui::move_most_ms)
@@ -691,8 +693,6 @@ test "大屏, windows of this run: a sign-in's screen from the chat's login card
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:540")
-  // (实验性功能's remoteWorkspace on: the new 远程's)
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 960.0, 720.0)
@@ -735,8 +735,6 @@ test "大屏, windows of this run: 新建终端 asked twice opens two tabs of �
     } else { (base.stream)(name, params, bytes, value, done) }
   }, cancel: fn(id) { cancelled.push(id); (base.cancel)(id) } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:590")
-  // (实验性功能's remoteWorkspace on: the new 远程's)
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 880.0, 580.0)

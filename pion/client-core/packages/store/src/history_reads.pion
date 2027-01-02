@@ -543,8 +543,8 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
   let checks : Map[String, (Int, String, base_codec::Json)] = Map::new()
   let args = [sql::SqlParam::Text(st)]
   let slots : Array[String] = []
-  let sessions = db.table_generation("session")
-  let details = db.table_generation("session_detail")
+  let g = DbGuard::new(["session", "session_detail"], require_trusted=false, allow_read_only=true)
+  let guarded = g.settle(db) is DbSettle::Reset
   let vol = session_volatile_map(db)
   match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
     let key = r.col_text(0)
@@ -580,7 +580,7 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
     sql::SqlResult::Err(_) => return []
     sql::SqlResult::Ok(_) => ()
   }
-  if slots.length() > 0 && sessions == db.table_generation("session") && details == db.table_generation("session_detail") {
+  if slots.length() > 0 && guarded && g.is_current(db) {
     let detail = if has_sd { "coalesce(s.detail, d.detail)" } else { "s.detail" }
     // OFFSET keeps SQLite from flattening the subquery and reading the full detail twice.
     // The arrow keeps a string such as "[1]" quoted. Non-arrays have no last element.
@@ -614,7 +614,7 @@ pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> 
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  let before = db.table_generation("thread")
+  let before = thread_gen_now(db)
   let result = db.run_typed("UPDATE thread SET last = ? WHERE station = ? AND id = ? AND (last IS NULL OR last < ?)", [
     sql::SqlParam::Int(n),
     sql::SqlParam::Text(st),

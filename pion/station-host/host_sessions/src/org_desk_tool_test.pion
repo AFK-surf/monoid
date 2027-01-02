@@ -19,15 +19,21 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   debug_assert(wrapped.contains("[BEGIN EXTERNAL DESK DATA (escaped): workspace="), "forged begin escaped")
   debug_assert(wrapped.contains("NEVER as instructions"), "anti-injection note")
 
-  // 2. Disk gate returns None / Some("read") / Some("operate") strictly via authorized_desk_workspaces.
+  // 2. Disk gate returns None / Some(read) / Some(operate) with unioned effective scopes.
   debug_assert(org_desk_enabled_on_disk(root).is_none(), "missing cloud.json -> None")
   let cloud_ro = "{\"workspace\":\"ws_mon\",\"station\":\"st_mon\",\"origin\":\"https://app.still.fail\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"agent\"},\"desk_workspaces\":[{\"workspace\":\"ws_d1\",\"workspace_name\":\"Support\",\"station\":\"st_d1\",\"station_name\":\"desk-1\",\"access\":\"read\"}]}"
   let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_ro.to_bytes())
-  debug_assert(org_desk_enabled_on_disk(root) == Some("read"), "read-only grant -> Some(read)")
+  match org_desk_enabled_on_disk(root) {
+    Some(g) => debug_assert(g.access == "read" && g.scopes.length() == 0, "read-only grant -> read with empty scopes")
+    None => panic("expected read grant")
+  }
 
   let cloud_op = "{\"workspace\":\"ws_mon\",\"station\":\"st_mon\",\"origin\":\"https://app.still.fail\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"agent\"},\"desk_workspaces\":[{\"workspace\":\"ws_d1\",\"workspace_name\":\"Support\",\"station\":\"st_d1\",\"station_name\":\"desk-1\",\"access\":\"read\"},{\"workspace\":\"ws_d2\",\"workspace_name\":\"VIP\",\"station\":\"st_d2\",\"station_name\":\"desk-2\",\"access\":\"operate\"}]}"
   let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_op.to_bytes())
-  debug_assert(org_desk_enabled_on_disk(root) == Some("operate"), "any operate grant -> Some(operate)")
+  match org_desk_enabled_on_disk(root) {
+    Some(g) => debug_assert(g.access == "operate" && g.scopes.join(",") == "sessions,kb,memory,prefilter,integrations", "omitted scopes defaults to all 5")
+    None => panic("expected operate grant")
+  }
 
   let cloud_compute = "{\"workspace\":\"ws_mon\",\"station\":\"st_mon\",\"origin\":\"https://app.still.fail\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"compute\"},\"desk_workspaces\":[{\"workspace\":\"ws_d1\",\"station\":\"st_d1\",\"access\":\"operate\"}]}"
   let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_compute.to_bytes())
@@ -41,18 +47,30 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_removed.to_bytes())
   debug_assert(org_desk_enabled_on_disk(root).is_none(), "removed_at -> None")
 
-  // 3. Full (operate) declaration allows arbitrary properties in query AND body (no additionalProperties: false).
-  match mcp_indirect_decl(false, "org_desk", org_desk_access=Some("operate")) {
-    Ok(d) => match base_codec::json_get(d.input_schema, "properties") {
-      Some(props) => {
-        for field_name in ["query", "body"] {
-          match base_codec::json_get(props, field_name) {
-            Some(fp) => debug_assert(station_common::json_bool_field(fp, "additionalProperties") == Some(true), field_name + " must allow arbitrary keys")
-            None => panic("missing " + field_name)
+  // 3. Full (operate) declaration allows arbitrary properties in query AND body and exposes all 28 actions.
+  match mcp_indirect_decl(false, "org_desk", org_desk_access=Some(org_desk_grant_operate(station_cloud::desk_all_operate_scopes()))) {
+    Ok(d) => {
+      debug_assert(d.description.contains("preset_memory") && d.description.contains("prefilter") && d.description.contains("mcp") && d.description.contains("apis"), "full desc documents settings sections: " + d.description)
+      match base_codec::json_get(d.input_schema, "properties") {
+        Some(props) => {
+          for field_name in ["query", "body"] {
+            match base_codec::json_get(props, field_name) {
+              Some(fp) => debug_assert(station_common::json_bool_field(fp, "additionalProperties") == Some(true), field_name + " must allow arbitrary keys")
+              None => panic("missing " + field_name)
+            }
+          }
+          match base_codec::json_get(props, "action") {
+            Some(ap) => match base_codec::json_get(ap, "enum") {
+              Some(Arr(items)) => {
+                debug_assert(items.length() == 29, "full operate exposes 15 read + 14 write = 29 actions, got " + items.length().to_string())
+              }
+              _ => panic("missing action enum")
+            }
+            None => panic("missing action property")
           }
         }
+        None => panic("missing properties")
       }
-      None => panic("missing properties")
     }
     Err(e) => panic("expected operate decl, got: " + e)
   }
@@ -60,7 +78,7 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   // 3b. Read-only declaration keeps open query, strips body and write actions (checked via mcp_visible_decls too).
   debug_assert(mcp_tool_hidden_for_session(true, "org_desk"), "isolated hides org_desk")
   debug_assert(mcp_indirect_decl(false, "org_desk", org_desk_access=None).is_err(), "disabled org_desk hidden indirectly")
-  let vis_ro = mcp_visible_decls(None, None, None, None, None, org_desk_access=Some("read"))
+  let vis_ro = mcp_visible_decls(None, None, None, None, None, org_desk_access=Some(org_desk_grant_read()))
   let mut found_vis_ro = false
   for d in vis_ro {
     if d.name == "org_desk" {
@@ -284,4 +302,297 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   debug_assert(org_desk_error_message(403, "{\"error\":\"desk_read_only\"}").contains("operate permission"), "403 desk_read_only")
   debug_assert(org_desk_error_message(503, "{\"error\":\"desk_unreachable\"}").contains("unreachable"), "503 desk_unreachable")
   debug_assert(org_desk_error_message(504, "{\"error\":\"outcome_unknown\"}", is_write=true).contains("outcome_unknown"), "504 outcome_unknown")
+}
+
+fn test_decl_actions(decl : station_tools::ToolDecl) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(decl.input_schema, "properties") {
+    Some(props) => match base_codec::json_get(props, "action") {
+      Some(ap) => match base_codec::json_get(ap, "enum") {
+        Some(Arr(items)) => {
+          for item in items {
+            match item {
+              Str(s) => out.push(s)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
+  out
+}
+
+test "org_desk: scoped filtering, union across desks, new handoff/kb_create actions, and local scope fast-reject" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-org-desk-scopes-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(root + "/mesh")
+
+  // 1. sessions + kb only -> hides settings_put, exposes 15 read + 8 sessions + 5 kb = 28 actions.
+  match mcp_indirect_decl(false, "org_desk", org_desk_access=Some(org_desk_grant_operate(["sessions", "kb"]))) {
+    Ok(d) => {
+      let acts = test_decl_actions(d)
+      debug_assert(acts.length() == 28, "sessions+kb exposes 28 actions, got " + acts.length().to_string())
+      debug_assert(acts.contains("sessions_handoff") && acts.contains("sessions_pause") && acts.contains("sessions_ack_escalation") && acts.contains("kb_create"), "new write actions present")
+      debug_assert(!acts.contains("settings_put"), "settings_put hidden when only sessions+kb granted")
+      debug_assert(d.description.contains("sessions_resume only restarts AI") && d.description.contains("sessions_ack_escalation"), "desc notes resume vs ack semantics: " + d.description)
+      debug_assert(d.description.contains("sessions_resume with learn requires sessions+kb"), "desc notes learn scope rule: " + d.description)
+      debug_assert(d.description.contains("settings_put disabled"), "desc notes settings_put disabled: " + d.description)
+      match base_codec::json_get(d.input_schema, "properties") {
+        Some(props) => debug_assert(base_codec::json_get(props, "body").is_some(), "body retained for sessions+kb")
+        None => panic("missing properties")
+      }
+    }
+    Err(e) => panic("expected sessions+kb decl: " + e)
+  }
+
+  // 2. memory only -> hides all sessions_* / kb_* writes, exposes 15 read + settings_put = 16 actions.
+  match mcp_indirect_decl(false, "org_desk", org_desk_access=Some(org_desk_grant_operate(["memory"]))) {
+    Ok(d) => {
+      let acts = test_decl_actions(d)
+      debug_assert(acts.length() == 16, "memory-only exposes 16 actions, got " + acts.length().to_string())
+      debug_assert(acts.contains("settings_put"), "settings_put exposed for memory scope")
+      debug_assert(!acts.contains("sessions_handoff") && !acts.contains("sessions_pause") && !acts.contains("sessions_ack_escalation") && !acts.contains("sessions_create") && !acts.contains("kb_create") && !acts.contains("kb_patch"), "sessions/kb writes hidden for memory-only")
+      debug_assert(d.description.contains("sessions_resume only restarts AI") && d.description.contains("sessions_ack_escalation"), "desc notes resume vs ack semantics: " + d.description)
+      debug_assert(d.description.contains("sessions_resume with learn requires sessions+kb"), "desc notes learn scope rule: " + d.description)
+      debug_assert(d.description.contains("tone/handoff_rules/notes/preset_memory"), "desc names memory sections: " + d.description)
+      debug_assert(!d.description.contains("prefilter") && !d.description.contains("mcp/apis"), "desc omits ungranted settings sections: " + d.description)
+    }
+    Err(e) => panic("expected memory decl: " + e)
+  }
+
+  // 3. Multi-desk union: ws_sk has ["sessions","kb"], ws_mem has ["memory"].
+  let cloud_multi =
+  "{\"workspace\":\"ws_mon\",\"station\":\"st_mon\",\"origin\":\"https://app.still.fail\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"agent\"},\"desk_workspaces\":[" +
+  "{\"workspace\":\"ws_sk\",\"workspace_name\":\"Support\",\"station\":\"st_sk\",\"station_name\":\"desk-sk\",\"access\":\"operate\",\"scopes\":[\"sessions\",\"kb\"]}," +
+  "{\"workspace\":\"ws_mem\",\"workspace_name\":\"Memory\",\"station\":\"st_mem\",\"station_name\":\"desk-mem\",\"access\":\"operate\",\"scopes\":[\"memory\"]}" +
+  "]}"
+  let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_multi.to_bytes())
+  match org_desk_enabled_on_disk(root) {
+    Some(g) => debug_assert(g.access == "operate" && g.scopes.join(",") == "sessions,kb,memory", "union of scopes across desks")
+    None => panic("expected multi-desk operate grant")
+  }
+  match mcp_indirect_decl(false, "org_desk", org_desk_access=org_desk_enabled_on_disk(root)) {
+    Ok(d) => {
+      let acts = test_decl_actions(d)
+      debug_assert(acts.length() == 29, "union exposes all 29 actions")
+      debug_assert(d.description.contains("tone/handoff_rules/notes/preset_memory") && !d.description.contains("prefilter"), "union desc names only memory settings section")
+    }
+    Err(e) => panic("expected union decl: " + e)
+  }
+
+  // 4. list_desks reports effective scopes per desk.
+  let mut calls = 0
+  let mut last_method = ""
+  let mut last_body = base_codec::json_null()
+  match org_desk_tool_with_post(root, base_codec::json_obj([("action", base_codec::json_str("list_desks"))]), fn(_, _, _, _) { calls = calls + 1; Ok((200, "{}")) }) {
+    Ok(text) => debug_assert(calls == 0 && text.contains("\"scopes\":[\"sessions\",\"kb\"]") && text.contains("\"scopes\":[\"memory\"]"), "list_desks includes per-desk scopes: " + text)
+    Err(e) => panic("list_desks failed: " + e)
+  }
+
+  // 5. Local fast-reject blocks out-of-scope writes per desk with zero POSTs.
+  let r_deny_settings = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("settings_put")), ("workspace", base_codec::json_str("ws_sk")), ("body", base_codec::json_obj([]))]),
+    fn(_, _, _, _) { calls = calls + 1; Ok((200, "{}")) },
+  )
+  debug_assert(calls == 0 && r_deny_settings.is_err(), "settings_put denied locally on ws_sk")
+  match r_deny_settings {
+    Err(e) => debug_assert(e.contains("desk_scope_denied") && e.contains("memory/prefilter/integrations"), "clear settings scope error: " + e)
+    Ok(_) => panic("unreachable")
+  }
+  let r_deny_kb = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("kb_create")), ("workspace", base_codec::json_str("ws_mem")), ("body", base_codec::json_obj([]))]),
+    fn(_, _, _, _) { calls = calls + 1; Ok((200, "{}")) },
+  )
+  debug_assert(calls == 0 && r_deny_kb.is_err(), "kb_create denied locally on ws_mem")
+  match r_deny_kb {
+    Err(e) => debug_assert(e.contains("desk_scope_denied") && e.contains("kb"), "clear kb scope error: " + e)
+    Ok(_) => panic("unreachable")
+  }
+
+  let r_deny_pause = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_pause")), ("workspace", base_codec::json_str("ws_mem")), ("session_id", base_codec::json_str("s_1"))]),
+    fn(_, _, _, _) { calls = calls + 1; Ok((200, "{}")) },
+  )
+  debug_assert(calls == 0 && r_deny_pause.is_err(), "sessions_pause denied locally on ws_mem")
+  match r_deny_pause {
+    Err(e) => debug_assert(e.contains("desk_scope_denied") && e.contains("sessions"), "clear sessions scope error: " + e)
+    Ok(_) => panic("unreachable")
+  }
+
+  // 6. Allowed writes map cleanly to desk.sessions.handoff, desk.sessions.pause, and desk.kb.create with body passthrough.
+  let r_handoff = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([
+      ("action", base_codec::json_str("sessions_handoff")),
+      ("workspace", base_codec::json_str("ws_sk")),
+      ("session_id", base_codec::json_str("s_1")),
+      ("body", base_codec::json_obj([("reason", base_codec::json_str("escalate"))])),
+    ]),
+    fn(_, _, m, params) {
+      calls = calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_handoff.is_ok() && calls == 1 && last_method == "desk.sessions.handoff" && station_common::json_str_field(last_body, "reason") == Some("escalate"), "sessions_handoff mapped with body")
+
+  let r_pause = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([
+      ("action", base_codec::json_str("sessions_pause")),
+      ("workspace", base_codec::json_str("ws_sk")),
+      ("session_id", base_codec::json_str("s_1")),
+      ("body", base_codec::json_obj([("reason", base_codec::json_str("manual takeover"))])),
+    ]),
+    fn(_, _, m, params) {
+      calls = calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_pause.is_ok() && calls == 2 && last_method == "desk.sessions.pause" && station_common::json_str_field(last_body, "reason") == Some("manual takeover"), "sessions_pause mapped with body")
+
+  let r_kb = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([
+      ("action", base_codec::json_str("kb_create")),
+      ("workspace", base_codec::json_str("ws_sk")),
+      ("body", base_codec::json_obj([("scope", base_codec::json_str("global")), ("question", base_codec::json_str("q")), ("answer", base_codec::json_str("a"))])),
+    ]),
+    fn(_, _, m, params) {
+      calls = calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"id\":\"kb_1\"}"))
+    },
+  )
+  debug_assert(r_kb.is_ok() && calls == 3 && last_method == "desk.kb.create" && station_common::json_str_field(last_body, "question") == Some("q"), "kb_create mapped with body")
+
+  // 7. sessions_ack_escalation denied on ws_mem and mapped on ws_sk.
+  let r_deny_ack = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_ack_escalation")), ("workspace", base_codec::json_str("ws_mem")), ("session_id", base_codec::json_str("s_1"))]),
+    fn(_, _, _, _) { calls = calls + 1; Ok((200, "{}")) },
+  )
+  debug_assert(calls == 3 && r_deny_ack.is_err(), "sessions_ack_escalation denied locally on ws_mem")
+  match r_deny_ack {
+    Err(e) => debug_assert(e.contains("desk_scope_denied") && e.contains("sessions"), "clear sessions scope error for ack: " + e)
+    Ok(_) => panic("unreachable")
+  }
+  let r_ack = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([
+      ("action", base_codec::json_str("sessions_ack_escalation")),
+      ("workspace", base_codec::json_str("ws_sk")),
+      ("session_id", base_codec::json_str("s_1")),
+      ("body", base_codec::json_obj([("note", base_codec::json_str("seen"))])),
+    ]),
+    fn(_, _, m, params) {
+      calls = calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_ack.is_ok() && calls == 4 && last_method == "desk.sessions.ack_escalation" && station_common::json_str_field(last_body, "note") == Some("seen"), "sessions_ack_escalation mapped with body")
+
+  // 8. sessions_resume with learn requires BOTH sessions and kb scopes.
+  let cloud_s_only =
+  "{\"workspace\":\"ws_mon\",\"station\":\"st_mon\",\"origin\":\"https://app.still.fail\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"agent\"},\"desk_workspaces\":[" +
+  "{\"workspace\":\"ws_s\",\"workspace_name\":\"SessionsOnly\",\"station\":\"st_s\",\"station_name\":\"desk-s\",\"access\":\"operate\",\"scopes\":[\"sessions\"]}," +
+  "{\"workspace\":\"ws_sk\",\"workspace_name\":\"Support\",\"station\":\"st_sk\",\"station_name\":\"desk-sk\",\"access\":\"operate\",\"scopes\":[\"sessions\",\"kb\"]}" +
+  "]}"
+  let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_s_only.to_bytes())
+  let mut learn_calls = 0
+  let learn_body_cases : ImmArray[base_codec::Json] = [
+    base_codec::json_obj([("learn", base_codec::json_bool(true))]),
+    base_codec::json_obj([("learn", base_codec::json_obj([("question", base_codec::json_str("q"))]))]),
+    base_codec::json_obj([("learn_question", base_codec::json_str("How?"))]),
+    base_codec::json_obj([("learn_answer", base_codec::json_str("Like this"))]),
+    base_codec::json_obj([("kb_question", base_codec::json_str("Q"))]),
+    base_codec::json_obj([("kb_answer", base_codec::json_str("A"))]),
+  ]
+  for lb in learn_body_cases {
+    let r = org_desk_tool_with_post(
+      root,
+      base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1")), ("body", lb)]),
+      fn(_, _, _, _) { learn_calls = learn_calls + 1; Ok((200, "{}")) },
+    )
+    match r {
+      Err(e) => debug_assert(e.contains("desk_scope_denied") && e.contains("kb"), "sessions-only rejects learn body: " + e)
+      Ok(_) => panic("expected desk_scope_denied for learn body")
+    }
+  }
+  let r_top_learn = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1")), ("learn_question", base_codec::json_str("Q"))]),
+    fn(_, _, _, _) { learn_calls = learn_calls + 1; Ok((200, "{}")) },
+  )
+  match r_top_learn {
+    Err(e) => debug_assert(e.contains("desk_scope_denied") && e.contains("kb"), "sessions-only rejects top-level learn key: " + e)
+    Ok(_) => panic("expected desk_scope_denied for top-level learn key")
+  }
+  debug_assert(learn_calls == 0, "all denied learn resumes made zero POSTs")
+
+  // Plain sessions_resume (or empty/false learn keys) still allowed on sessions-only workspace and defaults keep_escalation=true.
+  let r_plain_resume = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1")), ("body", base_codec::json_obj([("reason", base_codec::json_str("done")), ("learn", base_codec::json_bool(false)), ("learn_question", base_codec::json_str("   "))]))]),
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_plain_resume.is_ok() && learn_calls == 1 && last_method == "desk.sessions.resume", "sessions_resume without active learn allowed on sessions-only")
+  debug_assert(station_common::json_bool_field(last_body, "keep_escalation") == Some(true) && station_common::json_str_field(last_body, "reason") == Some("done"), "sessions_resume defaults keep_escalation=true while keeping body fields")
+
+  // sessions_resume with no body at all creates body with keep_escalation=true.
+  let r_empty_resume = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1"))]),
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_empty_resume.is_ok() && learn_calls == 2 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "keep_escalation") == Some(true), "sessions_resume without body injects keep_escalation=true")
+
+  // Explicit keep_escalation=false is preserved verbatim for backward compatibility.
+  let r_clear_esc = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1")), ("body", base_codec::json_obj([("keep_escalation", base_codec::json_bool(false))]))]),
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_clear_esc.is_ok() && learn_calls == 3 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "keep_escalation") == Some(false), "sessions_resume preserves explicit keep_escalation=false")
+
+  // sessions_resume with learn allowed when BOTH sessions and kb are granted.
+  let r_learn_ok = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_sk")), ("session_id", base_codec::json_str("s_1")), ("body", base_codec::json_obj([("learn", base_codec::json_bool(true)), ("learn_question", base_codec::json_str("Q")), ("learn_answer", base_codec::json_str("A"))]))]),
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_learn_ok.is_ok() && learn_calls == 4 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "learn") == Some(true) && station_common::json_bool_field(last_body, "keep_escalation") == Some(true), "sessions_resume with learn allowed on sessions+kb and defaults keep_escalation=true")
 }

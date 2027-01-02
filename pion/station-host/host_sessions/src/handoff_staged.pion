@@ -158,7 +158,7 @@ fn handoff_chat_begin(
     let _ = handoff_write_json(file, if refused is Null { came } else { with_key(came, "refused", refused) })
   }
   // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)
-  if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key) }
+  if owner.failover.handoff_in_flight.contains(key) { let _ = handoff_release(owner, key, keep_move_reserve=false) }
   if let Some(j) = jobs {
     for id in changed_jobs { note_job_committed(j, id, prev_running=Some(true)) }
     schedule_wakes_retold_for_session(db, j, owner.notices, key, now_ms~, log_err=fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } })

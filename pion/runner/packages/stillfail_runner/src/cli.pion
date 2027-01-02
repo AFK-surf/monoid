@@ -1,4 +1,4 @@
-let usage : String = "usage: stillfail-runner --dir <run/runners> --id <id> [--cwd <dir>] [--pty <cols>x<rows>] -- <program> <args…>\n       (Windows) stillfail-runner --job -- <program> <args…>\n       (Windows) stillfail-runner --ps | --suspend <pid>… | --resume <pid>…"
+let usage : String = "usage: stillfail-runner --dir <run/runners> --id <id> [--cwd <dir>] [--pty <cols>x<rows>] -- <program> <args…>\n       (Windows) stillfail-runner --job | --job-log -- <program> <args…>\n       (Windows) stillfail-runner --ps | --suspend <pid>… | --resume <pid>…"
 
 struct Args {
   mode : String
@@ -49,8 +49,8 @@ fn cli(a : Array[String], win : Bool) -> Result[Args, String] {
       i = 4
     }
     if cols == 0 || i >= a.length() { return Err("--relay-pty [--size <cols>x<rows>] <program> [args...]") }
-  } else if win && flag == "--job" {
-    if a.length() < 4 || a[2] != "--" { return Err("usage: stillfail-runner --job -- <program> <args…>") }
+  } else if win && (flag == "--job" || flag == "--job-log") {
+    if a.length() < 4 || a[2] != "--" { return Err("usage: stillfail-runner " + flag + " -- <program> <args…>") }
     mode = flag
     i = 3
   } else if win && (flag == "--ps" || flag == "--suspend" || flag == "--resume") {
@@ -96,5 +96,9 @@ fn cli(a : Array[String], win : Bool) -> Result[Args, String] {
 test "CLI sizes and modes" {
   debug_assert(size("65536x1") == (0, 0) && size("1x65535") == (1, 65535), "size")
   debug_assert(cli(["r", "--ps"], true).is_ok() && cli(["r", "--suspend"], true).is_err(), "windows")
+  debug_assert(cli(["r", "--job-log", "--", "sh.exe", "-c", "echo hi"], true).is_ok(), "job-log ok")
+  debug_assert(cli(["r", "--job-log", "--", "sh.exe"], false).is_err(), "job-log unix rejected")
+  debug_assert(cli(["r", "--job-log", "sh.exe"], true).is_err(), "job-log missing separator")
+  debug_assert(cli(["r", "--job-log", "--"], true).is_err(), "job-log missing program")
   debug_assert(cli(["r", "--dir", "d", "--id", ".hidden", "--", "x"], false).is_err(), "id")
 }

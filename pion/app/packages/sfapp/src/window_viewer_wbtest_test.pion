@@ -183,11 +183,6 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     t.set_window_opens(true)
     t.set_windows_in_process(true)
     t.run_for(ui::move_most_ms)
-    // (实验性功能's remoteWorkspace on: the new 远程's)
-    match sfbase::link_src.v {
-      Some(s) => (s.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
-      Option::None => ()
-    }
     let page = sfbase::app.nav.top()
     if !(page is sfbase::Page::Screen(_) || page is sfbase::Page::Terminal(_)) { panic("\{mode}: not a screen or a terminal") }
     if !sfbase::open_window(page) { panic("\{mode}: no window") }
@@ -277,7 +272,7 @@ test "大屏: what is asked of a device from a window of its own, answered once 
     press("Other")
     if collections::arr_map(held, fn(h) { h.0 }) != ["screen.recordStart", "screen.recordStop", "screen.relaunch"] { panic("\{how}: asked " + collections::arr_map(held, fn(h) { h.0 }).join("|")) }
     if how == "taken back" {
-      press(sf::t("web-pages.window.backToMain"))
+      press(sf::t("web-pages.remote.arc.toTab"))
     } else {
       t.close_window_beside(wid)
       if how != "closed" { sfbase::workspace_owner_set("ws-1", "acct-b") }

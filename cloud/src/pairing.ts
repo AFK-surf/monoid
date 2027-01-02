@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { clock, digest, readJson, reply } from "./auth";
 import { cleanName, fail } from "./directory/types";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 
 /** A slot's two characters: the short codes' alphabet (shared/lock-form.ts `shortCodeOf`), none taken for another. */
 const ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -65,7 +65,7 @@ const systemOf = (os: string) => (["macOS", "Linux", "Windows"].includes(os) ? o
 
 const nowSec = () => Math.floor(clock.now() / 1000);
 
-export class Pairing extends DurableObject<Env> {
+export class Pairing extends DurableObject<EnvBase> {
   /** Test builds override it: what tells the person's devices. */
   protected async tell(sub: string, frame: string): Promise<void> {
     await this.env.ACCOUNTS.getByName(sub).deliver(sub, { frames: [frame] });
@@ -369,7 +369,7 @@ export class Pairing extends DurableObject<Env> {
 }
 
 /** A pairing opened for `sub` in a free slot, picked at random: `slot` its code's first two characters. */
-export async function openPairing(env: Env, sub: string, workspace: string, rig: boolean): Promise<{ id: string; slot: string; expires_at: number }> {
+export async function openPairing(env: EnvBase, sub: string, workspace: string, rig: boolean): Promise<{ id: string; slot: string; expires_at: number }> {
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
   for (let i = 0; i < SLOTS_TRIED; i++) {
     const slot = [...crypto.getRandomValues(new Uint8Array(2))].map((b) => ALPHABET[b % 32]).join("");
@@ -382,13 +382,13 @@ export async function openPairing(env: Env, sub: string, workspace: string, rig:
 export const validSlot = (slot: unknown): slot is string => typeof slot === "string" && SLOT.test(slot);
 
 /** One address may try the slots only so often: the short code's guesses are counted by the app, the noise here. */
-async function limited(env: Env, request: Request, what = "pair"): Promise<boolean> {
+async function limited(env: EnvBase, request: Request, what = "pair"): Promise<boolean> {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   return !(await env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:${what}:${ip}`)).consume());
 }
 
 /** The machine's calls, asked with no account: it began installing, how that gets on, and its connection. */
-export async function pairingMachine(request: Request, env: Env, path: string): Promise<Response | null> {
+export async function pairingMachine(request: Request, env: EnvBase, path: string): Promise<Response | null> {
   if (path === "/v1/pair/arrived" && request.method === "POST") {
     const input = await readJson(request).catch(() => null);
     if (!input || !validSlot(input.slot)) return reply({ error: "invalid_request" }, 400);

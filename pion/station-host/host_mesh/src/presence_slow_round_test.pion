@@ -746,3 +746,41 @@ test "slow_round allowlist accepts all new hub/member/presence labels and reject
   }
   tr.close()
 }
+
+test "pr30a: slow_round allowlist accepts mesh_top sub-labels and strips unknown values" (w : World) {
+  station_sys::set_world(w)
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  let allowed = ["none", "builds", "bind_relays", "bind_issue", "members_tick", "relay_ticks", "other"]
+  for i in 0..<allowed.length() {
+    let ms = SlowItemStat::new()
+    if allowed[i] != "none" { ms.record(allowed[i], 420L + i.to_int64()) }
+    let payload = match slow_plane_round_payload(
+      1700000200000L + i.to_int64() * 1000L, 600L, 0L, 0L, 0L, 500L, 0L, 0L, SlowItemStat::new(), 0L, SlowItemStat::new(), 0L, 0L, 0L, SlowItemStat::new(), 1000L, true, 0, mesh_stat=Some(ms),
+    ) {
+      Some(p) => p
+      None => panic("expected payload for mesh_top " + allowed[i])
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  debug_assert(tr.spans.length() == allowed.length(), "all mesh_top labels accepted")
+  for i in 0..<allowed.length() {
+    let s = tr.spans[i]
+    debug_assert(sr_attr_str(s, "stillfail.top_phase") == "mesh_tick", "top_phase=mesh_tick")
+    debug_assert(sr_attr_str(s, "stillfail.mesh_top") == allowed[i], "mesh_top kept: " + allowed[i])
+    let want_ms = if allowed[i] == "none" { 0L } else { 420L + i.to_int64() }
+    debug_assert(sr_attr_int(s, "stillfail.mesh_top_ms") == want_ms, "mesh_top_ms exact")
+  }
+  let bad = SlowItemStat::new()
+  bad.record("secret_host.local", 510L)
+  let bad_payload = match slow_plane_round_payload(
+    1700000220000L, 600L, 0L, 0L, 0L, 510L, 0L, 0L, SlowItemStat::new(), 0L, SlowItemStat::new(), 0L, 0L, 0L, SlowItemStat::new(), 1000L, true, 0, mesh_stat=Some(bad),
+  ) {
+    Some(p) => p
+    None => panic("expected payload for bad mesh_top")
+  }
+  record_trace_payload(Some(tr), bad_payload)
+  let s_bad = tr.spans[allowed.length()]
+  debug_assert(sr_attr_str(s_bad, "stillfail.mesh_top") == "", "unknown mesh_top stripped")
+  debug_assert(!base_codec::json_stringify(s_bad).contains("secret_host.local"), "bad mesh_top absent")
+  tr.close()
+}

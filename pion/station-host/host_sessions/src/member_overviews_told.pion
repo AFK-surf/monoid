@@ -103,9 +103,9 @@ let OVERVIEW_REST_TIMES : Int64 = 9L
 // When the rest is over: now where it is.
 fn OverviewsTold::rest_end(self : OverviewsTold, now : Int64) -> Int64 { if self.rest_until <= now { now } else { self.rest_until } }
 
-// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what no person did asks
-// here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
-// what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
+// Something the overview shows changed (`Request::PublishOverview`): what no person did asks here and never publishes
+// itself, since making the overviews holds the actor. Background round writes use `accounts_changed_background`.
+// Told at once when quiet; what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
 fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
   self.resume_cache.invalidate()
   let at = self.rest_end(now)

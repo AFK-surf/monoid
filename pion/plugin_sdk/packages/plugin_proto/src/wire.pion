@@ -84,7 +84,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], [], optional=["locale"]),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
-    wire(OP_UI_DATA, "views.chat_list", ["rev", "chats", "state", "nowMs"], [], optional=["layout", "policy", "stations", "people", "tags", "folders", "selectedChat", "page"]),
+    wire(OP_UI_DATA, "views.chat_list", ["rev", "chats", "state", "nowMs"], [], optional=["layout", "policy", "stations", "people", "tags", "folders", "selectedChat", "page", "summary"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, [], optional=["instanceId", "locale", "mode", "requireMention"]),
     wire(OP_CONNECT_STOP, "connect", connect([]), [], optional=["instanceId", "reason"]),

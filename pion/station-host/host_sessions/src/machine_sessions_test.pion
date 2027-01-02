@@ -40,7 +40,8 @@ fn seed_agy_source(agy_root : String, id : String, log_body : String) -> String 
   source
 }
 
-test "a machine session gone on with is found by its runtime's id, including threadless agy reuse and cross-workspace ws preservation" {
+test "a machine session gone on with is found by its runtime's id, including threadless agy reuse and cross-workspace ws preservation" (w : World) {
+  host_shim::set_world(w)
   let db = machine_db()
   debug_assert(going_chat(db, "claude", "abc").unwrap_or(None).is_none(), "none gone on with")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,title) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,5,'abc','My Title')", []).is_ok(), "session")

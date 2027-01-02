@@ -1005,7 +1005,7 @@ fn execute_native_chat_handoff_with(
   let mut last_to = ""
   let mut last_to_name = ""
   let place_speed = handoff_place_speed(eff_reason, field(sess_j, "speed"), handoff_speed(job.runtime, sess_j), strip_stale_mar_fast)
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed,requester=field(sess_j,"created_by"))
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed
@@ -1084,11 +1084,14 @@ fn execute_native_chat_handoff_with(
         ("chain", base_codec::json_arr(trimmed_chain)),
       ]))
     }
+    let given = fn(err : String, why : String) -> NativeChatHandoffOutcome { NativeChatHandoffOutcome::{ ..fail_why(err, why), to: to_id, to_name, handoff_id } }
     // (kept before that station is given anything: a restart calls off what this names)
     if !write_out("preparing", 0L, "") {
+      if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+        return given("the handoff could not be kept on this station", "")
+      }
       return NativeChatHandoffOutcome::{ ..fail("the handoff could not be kept on this station"), to: to_id, to_name }
     }
-    let given = fn(err : String, why : String) -> NativeChatHandoffOutcome { NativeChatHandoffOutcome::{ ..fail_why(err, why), to: to_id, to_name, handoff_id } }
     match on_stage { Some(cb) => cb("contacting", 0, 0, to_name); None => () }
     let wire_sess_j = {
       let ws = handoff_wire_speed_for(probed, to_id, job.runtime, eff_reason, field(sess_j, "speed"), json_flag(prop(sess_j, "fast")), false)
@@ -1152,7 +1155,9 @@ fn execute_native_chat_handoff_with(
         if host_runtime::cancelled(job.stop) { return given("native chat handoff to " + to_id + " cancelled: " + e, "target_unreachable") }
         if may_have_run_handoff_error(e) { return given("native chat handoff to " + to_id + " uncertain: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "no_target" }) }
         if is_handoff_transport_unreachable(e) { contact_failed = contact_failed + 1 }
-        let _ = station_sys::unlink(out_path)
+        if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+          return given("native chat handoff to " + to_id + " cleanup failed: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "" })
+        }
         if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, e, true) }
         continue
       }
@@ -1194,7 +1199,9 @@ fn execute_native_chat_handoff_with(
       if !tried || ask_fn(to_id, handoff_abort_request(job.ws, handoff_id, job.key)).is_err() {
         return given("native chat row staging failed: " + rows_err, if tried || away { "target_unreachable" } else { "no_target" })
       }
-      let _ = station_sys::unlink(out_path)
+      if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+        return given("native chat row staging cleanup failed: " + rows_err, if tried || away { "target_unreachable" } else { "" })
+      }
       if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, rows_err, false) }
       continue
     }

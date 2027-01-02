@@ -105,6 +105,20 @@ pub fn quota_for_model(quota : Option[ProfileQuota], model : Option[String]) -> 
       base_windows = filtered
     }
   }
+  let mut has_grok_3p = false
+  for w in base_windows {
+    if w.model_scope == Some("grok-3p") {
+      has_grok_3p = true
+      break
+    }
+  }
+  if has_grok_3p && grok_scope_for_model(model) != "grok-3p" {
+    let filtered : Array[QuotaWindow] = []
+    for w in base_windows {
+      if w.model_scope != Some("grok-3p") { filtered.push(w) }
+    }
+    base_windows = filtered
+  }
   let m = match model { Some(s) if s.length() > 0 => s; _ => return Some(ProfileQuota::{ ..q, windows: base_windows }) }
   let matched : Array[QuotaWindow] = []
   for w in q.scoped {

@@ -347,15 +347,12 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // names), which only fall.
 const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
-  "packages/store/src/chat_held.pion#letter": 2,
-  "packages/store/src/chat_tag.pion#chat_tag": 3,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
   "packages/store/src/md.pion#md_kept": 1,
   "packages/store/src/md_batch.pion#md_kept": 4,
   "packages/store/src/transcript.pion#transcript": 2,
-  "packages/sync/src/drive_kept.pion#download": 1,
   "packages/sync/src/entry_preview.pion#entry_preview": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
@@ -367,33 +364,23 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "draft",
-  "jobs", "letters", "link", "linkPreview",
-  "loginSessions", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memory", "net", "newChat",
+  "newChat",
   "overview", "pick", "prefs", "profile",
   "profileDetail", "profiles",
-  "resources", "screens", "session", "sessions",
-  "stationResources", "stationSearch",
-  "thread",
-  "way", "workspace",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 // Rule 28: cross-line `stringify`/`to_string`/`_to_json` -> `parse`/`from_str` roundtrips across `client-core` and
 // `app` production `.pion` files (drop-only ratchet; awaits upstream Pion std/json tree Read/Write derive).
 const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
-  "pion/app/packages/sfbase/src/station_part_typed.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
-  "pion/app/packages/sfpages/src/station_target_tags.pion": 1,
   "pion/client-core/packages/present/src/chat_pages.pion": 1,
-  "pion/client-core/packages/protocol/src/router_views.pion": 5,
-  "pion/client-core/packages/sync/src/cc_drive_transfers.pion": 1,
+  "pion/client-core/packages/protocol/src/router_views.pion": 1,
   "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
-const R22_UNTYPED_MOST = 27;
+const R22_UNTYPED_MOST = 7;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
@@ -412,37 +399,17 @@ const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_list.pion": 13,
   "packages/store/src/chat_named.pion": 5,
-  "packages/store/src/chat_thread_id.pion": 3,
-  "packages/store/src/detail_jobs.pion": 4,
-  "packages/store/src/elsewhere_reads.pion": 4,
-  "packages/store/src/event_cursor.pion": 1,
-  "packages/store/src/history_reads.pion": 5,
-  "packages/store/src/md.pion": 4,
-  "packages/store/src/moved.pion": 3,
   "packages/store/src/open_reads.pion": 21,
   "packages/store/src/ops.pion": 13,
-  "packages/store/src/prefs.pion": 5,
   "packages/store/src/row_cache.pion": 15,
-  "packages/store/src/session_agent_reads.pion": 2,
   "packages/store/src/station_doc_vals.pion": 3,
   "packages/store/src/station_parts.pion": 15,
   "packages/store/src/station_parts_project.pion": 4,
   "packages/store/src/station_parts_slim.pion": 3,
-  "packages/store/src/thread_writes.pion": 1,
   "packages/store/src/transcript.pion": 8,
   "packages/sync/src/cc_chat_opened.pion": 9,
   "packages/sync/src/cc_chat_opened_pack.pion": 2,
-  "packages/sync/src/cc_station_hooks.pion": 1,
-  "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
-  "packages/sync/src/station_events_sse.pion": 2,
-  "packages/views/src/chats_view.pion": 3,
-  "packages/views/src/group_focus.pion": 3,
-  "packages/views/src/marks_changing.pion": 1,
-  "packages/views/src/marks_cold.pion": 5,
-  "packages/views/src/marks_outbox.pion": 2,
-  "packages/views/src/marks_preload.pion": 2,
-  "packages/views/src/marks_rows.pion": 1,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
@@ -455,11 +422,9 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#md_kept_v2": 2,
-  "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
+  "packages/store/src/md_kept_bytes.pion#log_bytes": 2,
   "packages/store/src/schema.pion#*": 1,
-  "packages/store/src/transcript.pion#session": 1,
-  "packages/store/src/transcript_room.pion#log_bytes": 3,
+  "packages/store/src/transcript_room.pion#log_bytes": 2,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
 };
@@ -469,7 +434,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 327;
+const R30_JSON_EXTRACT_TOTAL = 326;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -538,7 +503,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/sync/src/station_marks_whole.pion": 1,
   "packages/sync/src/station_shared_row.pion": 2,
   "packages/views/src/archive_view.pion": 3,
-  "packages/views/src/chat_view_params.pion": 2,
+  "packages/views/src/chat_view_params.pion": 1,
   "packages/views/src/kept_chat_rows.pion": 3,
   "packages/views/src/kept_profiles_items.pion": 2,
   "packages/views/src/marks_cold.pion": 2,
@@ -6112,8 +6077,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     for (const [p, fromStr, toStr, want] of [
       ["packages/core_runtime/src/former_records.pion", "FROM owned CROSS JOIN rec ON", "FROM rec JOIN owned ON", 2],
       ["packages/store/src/chat_apart_filter.pion", "CROSS JOIN chat AS c INDEXED BY", "JOIN chat AS c INDEXED BY", 2],
-      ["packages/views/src/marks_row_eq.pion", "CROSS JOIN chat c", "JOIN chat c", 1],
-      ["packages/views/src/marks_warm_sum.pion", "CROSS JOIN chat c", "JOIN chat c", 1],
+      ["packages/views/src/marks_cold.pion", "json_each(?) j CROSS JOIN ", "json_each(?) j JOIN ", 1],
     ]) {
       const broken = read(p).replaceAll(fromStr, toStr);
       assert(broken !== read(p), `rule 29 probe target missing in ${p}`);

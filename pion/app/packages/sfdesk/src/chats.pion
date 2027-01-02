@@ -79,18 +79,33 @@ fn filter_bar_link() -> paint::CornerOf {
 // moved to 00_init_order.pion: filter_bar_in
 
 ///|
+/// The inset around the remote band's non-glass control row on a native tape panel: concentric with the panel's top
+/// corner (8pt for Comma's 16pt card / 8pt control, 24pt for still.fail's 42pt card / 18pt row).
+fn remote_native_tape_in(at : BandAt) -> Double {
+  let corner = sf::tape_side_corners()[0].radius(at.roots)
+  let row_r = if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::side_row_radius) }
+  sf::dmax(band_new_end, paint::concentric(corner, row_r))
+}
+
+///|
 /// In the sidebar's panel on the tape (laid out Medium, its corners @sf.tape_side_corners): the filter (a circle 32
 /// across) in its top right corner on the tape's line, concentric with it (@sf.line_end_in, band_new_tape_over), under
 /// the band's top row; where the corner is too square for that (it follows a round window), clear of it.
-fn band_new_tape(at? : BandAt) -> ui::Style {
+fn band_new_tape(at? : BandAt, glass~ : Bool = true) -> ui::Style {
   let at = match at { Some(v) => v, None => band_at_old() }
 
   if sf::native_on() {
-    // The glass's outside edge follows the day heading's words, including the
-    // list row's inner padding, not just the card's outer content margin.
-    let list = sf::theme().chat_list
-    let inset = sf::room_of(list.band_in + sf::heading_in_at(.Tape))
-    return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1, pb=sf::room_of(side_new_under)))
+    if glass {
+      // The glass's outside edge follows the day heading's words, including the
+      // list row's inner padding, not just the card's outer content margin.
+      let list = sf::theme().chat_list
+      let inset = sf::room_of(list.band_in + sf::heading_in_at(.Tape))
+      return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1, pb=sf::room_of(side_new_under)))
+    }
+    let inset = remote_native_tape_in(at)
+    let top = sf::room_of(sf::dmax(0.0, inset - at.brand))
+    let side = sf::room_of(inset)
+    return sf::nav_new().then(ui::style(pl=side, pr=side, pt=top, pb=sf::room_of(side_new_under)))
   }
   let corner = sf::tape_side_corners()[1].radius(at.roots)
   let end_in = if sf::comma_look_now() {

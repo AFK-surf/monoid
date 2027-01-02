@@ -102,7 +102,6 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     match self.members.doors.get(conn) { Some(door) => self.member_close(door, 0, if said != "" { said } else { "closed" }); None => { let _ = self.members.closing_why.remove(conn) } }
   }
   self.members.builds.tick(self.client.store, now, secs)
-  self.tick_held_member_asks(now)
   self.local_tick(now)
   self.phone_beats_tick(now)
   for token in self.members.asked.keys() {
@@ -136,7 +135,14 @@ fn is_member_read(method : String, api : String) -> Bool {
 fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64, passive : Bool = false) -> Unit {
   if !passive { self.inbox.busy.note_activity() }
   let came = MemberCame::now(self.conn_via(door.conn))
-  let (queue, wake) = match self.members.sink { Some(s) => s; None => { if self.try_hold_peer_ask(door, sid, viewer, method, api, headers, body, want_zstd, is_preview, want_wire_zstd, passive, came, now) { return }; self.message_refused(method, api, headers, came, "starting"); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
+  let (queue, wake) = match self.members.sink {
+    Some(s) => s
+    None => {
+      self.message_refused(method, api, headers, came, "starting")
+      self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}")
+      return
+    }
+  }
   if queue.full() { self.message_refused(method, api, headers, came, "busy"); self.warn_member_busy(self.conn_via(door.conn), api, queue); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
@@ -170,7 +176,6 @@ fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] =
     Some(asked) => {
       host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
-      self.drop_held_for_token(token)
       let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
       if let Some(door) = self.members.doors.get(asked.conn) { door.state.finish_request_stream(asked.stream) }
       self.emit_ask_gone(token, asked.gone)
@@ -182,6 +187,56 @@ fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] =
   }
 }
 
+// Test/plane setter; production refreshes this snapshot at startup and in `Plane::members_changed` (same point as doors).
+pub fn PlaneInbox::set_revocations(self : PlaneInbox, snap : ImmArray[(String, ImmArray[(String, Int64)])]) -> Unit {
+  let _ = self.revocations.lock()
+  self.revocations.set(Some(snap))
+  self.revocations.unlock()
+}
+
+// O(1) lookup against the snapshot shared with `Plane::members_changed`; returns None before first sync.
+pub fn PlaneInbox::member_revoked_at(self : PlaneInbox, ws : String, sub : String) -> Option[Int64] {
+  let snap = self.revocations.lock()
+  self.revocations.unlock()
+  match snap {
+    None => None
+    Some(workspaces) => {
+      for entry in workspaces {
+        if entry.0 == ws {
+          for pair in entry.1 {
+            if pair.0 == sub { return Some(pair.1) }
+          }
+          return Some(-1L)
+        }
+      }
+      Some(-1L)
+    }
+  }
+}
+
+fn Plane::sync_revocations(self : Plane, secs : Int64) -> Unit {
+  let store = self.client.store
+  if store.state.is_none() {
+    self.inbox.set_revocations(ImmArray::new())
+    return
+  }
+  let out : Array[(String, ImmArray[(String, Int64)])] = []
+  for m in store.memberships(secs.to_double()) {
+    let by_sub : Map[String, Int64] = Map::new()
+    for r in m.revocations {
+      if r.kind == "sub" && r.id != "" && r.at > by_sub.get(r.id).unwrap_or(-1L) {
+        by_sub.set(r.id, r.at)
+      }
+    }
+    let pairs : Array[(String, Int64)] = []
+    for sub in by_sub.keys() {
+      pairs.push((sub, by_sub[sub]))
+    }
+    out.push((m.workspace, pairs.to_imm()))
+  }
+  self.inbox.set_revocations(out.to_imm())
+}
+
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
 fn Plane::members_changed(self : Plane, secs : Int64, refresh_rescue~ : Bool = true) -> Unit {
   for authority in self.members.authority { authority.notify() }
@@ -190,6 +245,7 @@ fn Plane::members_changed(self : Plane, secs : Int64, refresh_rescue~ : Bool = t
     self.rescue_trust_changed(clock_monotonic_us() / 1000L)
   }
   self.client.store.with_read_pass(secs.to_double(), fn() -> Unit {
+    self.sync_revocations(secs)
     if self.members.doors.length() > 0 {
       for conn in self.members.doors.keys() {
         let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
@@ -304,4 +360,62 @@ fn closed_why(d : host_shim::ShellDone, said : String) -> String {
 fn Plane::member_closed_why(self : Plane, door : Door, d : host_shim::ShellDone) -> Unit {
   let said = match self.members.closing_why.get(door.conn) { Some(w) => w.1; None => "" }
   self.member_close(door, 0, closed_why(d, said))
+}
+
+/// Tells the plane that the sessions actor finished `Request::Serving`.
+pub fn PlaneInbox::mark_serving(self : PlaneInbox) -> Bool {
+  self.input.send(PlaneMessage::MarkServing)
+}
+
+/// Signals `on_serving` at most once and closes it. Safe to call repeatedly or from any exit path.
+fn Plane::signal_on_serving(self : Plane, ok : Bool) -> Unit {
+  match self.members.on_serving {
+    Some(ch) => {
+      self.members.on_serving = None
+      if ok { let _ = ch.try_send(true) }
+      ch.close()
+    }
+    None => ()
+  }
+}
+
+fn Plane::mark_serving_now(self : Plane, now_ms : Int64, wall_ms : Int64) -> Unit {
+  self.signal_on_serving(true)
+  self.record_member_serving(now_ms, wall_ms)
+}
+
+fn build_serving_trace_payload(wall_ms : Int64, serving_ms : Int64, handover : Bool) -> String {
+  let dur = clamp_nonneg_ms(serving_ms)
+  let end_ms = clamp_nonneg_ms(wall_ms)
+  base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str("station.serving")),
+    ("startMs", base_codec::json_int64(clamp_nonneg_ms(end_ms - dur))),
+    ("endMs", base_codec::json_int64(end_ms)),
+    ("failed", base_codec::json_bool(false)),
+    ("alwaysKeep", base_codec::json_bool(false)),
+    ("slowMs", base_codec::json_int(1000)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.handover", base_codec::json_bool(handover)),
+      ("stillfail.serving_ms", base_codec::json_int64(dur)),
+    ])),
+  ]))
+}
+
+fn Plane::record_member_serving(self : Plane, now_ms : Int64, wall_ms : Int64) -> Unit {
+  if self.members.serving_reported { return }
+  self.members.serving_reported = true
+  if self.members.startup_start_mono_ms < 0L { return }
+  let eff_now = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+  let eff_wall = if wall_ms >= 0L { wall_ms } else { host_shim::wall_ms() }
+  let serving_ms = clamp_nonneg_ms(eff_now - self.members.startup_start_mono_ms)
+  self.emit_mesh_log("INFO", "mesh member door serving", [
+    ("servingMs", base_codec::json_int64(serving_ms)),
+    ("handover", base_codec::json_bool(self.members.startup_handover)),
+  ])
+  if serving_ms >= 1000L {
+    match self.members.serving_on_trace {
+      Some(send) => { let _ = send(build_serving_trace_payload(eff_wall, serving_ms, self.members.startup_handover)) }
+      None => ()
+    }
+  }
 }

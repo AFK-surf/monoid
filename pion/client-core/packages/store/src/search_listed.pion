@@ -206,6 +206,59 @@ pub fn search_chat_ids_mine(db : sql::Sql, keys : Array[(String, String)]) -> Ma
   }
 }
 
+/// Resolve `led` for `(station, thread)` hits in one bounded read. Missing rows stay absent.
+pub fn search_threads_led(db : sql::Sql, keys : Array[(String, Int)]) -> Map[Int, Bool] {
+  let out : Map[Int, Bool] = Map::new()
+  if keys.length() == 0 { return out }
+  let params = [search_thread_keys(keys)]
+  let read = fn(index : String) {
+    let stmt = "SELECT k.key, (SELECT c.led FROM chat AS c " + index +
+    "WHERE c.station = k.value ->> 0 AND c.thread = k.value ->> 1 " +
+    "ORDER BY c.archived, c.ord, c.id LIMIT 1) FROM json_each(?1) AS k"
+    db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_int64(1) {
+        Some(led) => out.set(r.col_int(0), led == 1L)
+        None => ()
+      }
+      true
+    })
+  }
+  match read("INDEXED BY chat_thread ") {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => {
+      out.clear()
+      match read("") {
+        sql::SqlResult::Ok(_) => out
+        sql::SqlResult::Err(_) => Map::new()
+      }
+    }
+  }
+}
+
+/// Resolve `led` for `(station, chat_id)` hits via primary-key seeks. Missing rows stay absent.
+pub fn search_chat_ids_led(db : sql::Sql, keys : Array[(String, String)]) -> Map[Int, Bool] {
+  let out : Map[Int, Bool] = Map::new()
+  if keys.length() == 0 { return out }
+  let ks : Array[base_codec::Json] = []
+  for k in keys {
+    ks.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_str(k.1)]))
+  }
+  let stmt = "SELECT k.key, coalesce(" +
+  "(SELECT c.led FROM chat AS c WHERE c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1), " +
+  "(SELECT c.led FROM chat AS c WHERE c.station = k.value ->> 0 AND c.archived = 1 AND c.id = k.value ->> 1)) " +
+  "FROM json_each(?1) AS k"
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks)))], fn(r : sql::SqlRow) -> Bool {
+    match r.col_opt_int64(1) {
+      Some(led) => out.set(r.col_int(0), led == 1L)
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => Map::new()
+  }
+}
+
 /// Resolve `(mine, json)` for `(station, chat_id)` hits via primary-key seeks (active before archived).
 /// Missing rows stay absent (fail closed).
 pub fn search_chat_ids_docs(db : sql::Sql, keys : Array[(String, String)]) -> Map[Int, (Bool, String)] {
@@ -273,16 +326,17 @@ pub fn search_listed_chat_page(
 
 pub fn search_listed_recent(
   db : sql::Sql, stations : Array[String], exclude : String, limit : Int,
-  project : Option[String] = None, mine_only~ : Bool = false,
+  project : Option[String] = None, mine_only~ : Bool = false, exclude_led~ : Bool = false,
 ) -> sql::SqlResult[Array[SearchChatHit]] {
-  let mine_sql = if mine_only { "c.mine = 1 AND " } else { "" }
+  let extra_sql = (if mine_only { "c.mine = 1 AND " } else { "" }) +
+  (if exclude_led { "coalesce(c.led, 0) = 0 AND " } else { "" })
   let params = [search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit)]
   let stmt = match project {
     Some(name) => {
       params.push(sql::SqlParam::Text(name))
-      sql_search_recent_with(mine_sql + "coalesce(c.project, '') = ?4 AND " + SEARCH_CHAT_NOT_PENDING + search_chat_excluded("c", "?2"))
+      sql_search_recent_with(extra_sql + "coalesce(c.project, '') = ?4 AND " + SEARCH_CHAT_NOT_PENDING + search_chat_excluded("c", "?2"))
     }
-    None => sql_search_recent_with(mine_sql + SEARCH_CHAT_NOT_PENDING + search_chat_excluded("c", "?2"))
+    None => sql_search_recent_with(extra_sql + SEARCH_CHAT_NOT_PENDING + search_chat_excluded("c", "?2"))
   }
   rows_typed(db, stmt, params, search_chat_hit_of)
 }

@@ -1,6 +1,6 @@
-// Single-fd multi-wd Linux inotify wrapper, live readiness/rebuild state, generation path helpers,
-// and root-confinement / live content verification helpers for `file_sidecar_worker.pion`.
-// Reuses `host_upkeep/native/memory_watch.c` (`hu_file_watch_*`, `hu_probe_*`).
+// Single-fd multi-wd watcher wrapper (Linux inotify / macOS FSEvents when Spotlight is disabled),
+// live readiness/rebuild state, generation path helpers, and root-confinement / content verification
+// helpers for `file_sidecar_worker.pion`. Reuses `host_upkeep/native/memory_watch.c`.
 
 import "base_codec"
 import "builders_search"
@@ -14,8 +14,10 @@ import "station_sys"
 extern "C" fn hu_file_watch_open() -> Int
 extern "C" fn hu_file_watch_max_watches() -> Int
 extern "C" fn hu_file_watch_add(fd : Int, path : Ptr) -> Int
+extern "C" fn hu_file_watch_add_root(fd : Int, path : Ptr, is_data : Int) -> Int
 extern "C" fn hu_file_watch_rm(fd : Int, wd : Int) -> Unit
 extern "C" fn hu_file_watch_drain(fd : Int, out_wds : Ptr, out_flags : Ptr, max_wds : Int, out_overflow : Ptr, data_wd : Int) -> Int
+extern "C" fn hu_file_watch_drain_paths(fd : Int, out_wds : Ptr, out_flags : Ptr, max_wds : Int, out_paths : Ptr, paths_cap : Int, out_overflow : Ptr) -> Int
 extern "C" fn hu_file_watch_close(fd : Int) -> Unit
 extern "C" fn hu_file_watch_wake_open() -> Int
 extern "C" fn hu_file_watch_wake_signal(fd : Int) -> Unit
@@ -31,10 +33,15 @@ let FILE_SIDECAR_ERR_EACCES : Int = -13
 let FILE_SIDECAR_ERR_EPERM : Int = -1
 let FILE_SIDECAR_FLAG_DIRTY : Int = 1
 let FILE_SIDECAR_FLAG_IGNORED : Int = 2
+let FILE_SIDECAR_FLAG_ROOT_CHANGED : Int = 4
+let FILE_SIDECAR_PATHS_CAP : Int = 65536
 let FILE_SIDECAR_UNWATCHED_CAP : Int = 4096
 
 struct FileSidecarLiveCell {
   mut ready : Bool
+  mut active_db : String
+  mut active_readers : Int
+  mut switch_gen : Int
   mut watch_overflow : Bool
   mut watch_capped : Bool
   mut watch_cap_gen : Int
@@ -50,8 +57,32 @@ pub struct FileSidecarLiveState {
 }
 
 pub fn FileSidecarLiveState::new() -> FileSidecarLiveState {
-  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, watch_overflow: false, watch_capped: false, watch_cap_gen: 0, rebuild_requested: false, wake_fd: -1, unwatched_dirs: ImmArray::from_array([]), unwatched_overflow: false, unwatched_ready: false }) }
+  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, active_db: "", active_readers: 0, switch_gen: 0, watch_overflow: false, watch_capped: false, watch_cap_gen: 0, rebuild_requested: false, wake_fd: -1, unwatched_dirs: ImmArray::from_array([]), unwatched_overflow: false, unwatched_ready: false }) }
 }
+
+pub fn FileSidecarLiveState::set_active_db(self : FileSidecarLiveState, db : String, ready : Bool, bump_switch~ : Bool = false) -> Unit {
+  self.cell.with_lock(fn(c) {
+    if bump_switch || c.ready != ready || c.active_db != db { c.switch_gen = c.switch_gen + 1 }
+    c.active_db = if ready { db } else { "" }
+    c.ready = ready
+    if !ready { c.unwatched_dirs = ImmArray::from_array([]); c.unwatched_overflow = false; c.unwatched_ready = false }
+  })
+}
+
+pub fn FileSidecarLiveState::acquire_reader(self : FileSidecarLiveState) -> Option[(String, Bool, Bool, Int)] {
+  self.cell.with_lock(fn(c) {
+    if !c.ready || c.active_db == "" { return None }
+    c.active_readers = c.active_readers + 1
+    Some((c.active_db, c.watch_overflow, c.watch_capped, c.switch_gen))
+  })
+}
+
+pub fn FileSidecarLiveState::release_reader(self : FileSidecarLiveState) -> Unit {
+  self.cell.with_lock(fn(c) { if c.active_readers > 0 { c.active_readers = c.active_readers - 1 } })
+}
+
+pub fn FileSidecarLiveState::reader_count(self : FileSidecarLiveState) -> Int { self.cell.with_lock(fn(c) { c.active_readers }) }
+pub fn FileSidecarLiveState::switch_gen(self : FileSidecarLiveState) -> Int { self.cell.with_lock(fn(c) { c.switch_gen }) }
 
 pub fn FileSidecarLiveState::set(self : FileSidecarLiveState, ready : Bool, watch_overflow : Bool, watch_capped~ : Bool = false) -> Unit {
   self.cell.with_lock(fn(c) {
@@ -102,6 +133,10 @@ pub fn FileSidecarLiveState::unwatched_snapshot(self : FileSidecarLiveState) -> 
 
 pub fn FileSidecarLiveState::query_snapshot(self : FileSidecarLiveState) -> (Bool, Bool, ImmArray[String], Bool, Bool) {
   self.cell.with_lock(fn(c) { (c.watch_overflow, c.watch_capped, c.unwatched_dirs, c.unwatched_overflow, c.unwatched_ready) })
+}
+
+pub fn FileSidecarLiveState::is_meta_cap_ok(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) { c.ready && !c.watch_overflow && !c.unwatched_overflow && (!c.watch_capped || c.unwatched_ready) })
 }
 
 pub fn FileSidecarLiveState::is_ready(self : FileSidecarLiveState) -> Bool {
@@ -163,6 +198,7 @@ pub enum EnsureWatch {
 pub struct FileSidecarWatchSet {
   pub fd : Int
   pub max_watches : Int
+  pub root_mode : Bool
   wd_to_path : Map[Int, String]
   wd_extra_paths : Map[Int, Array[String]]
   path_to_wd : Map[String, Int]
@@ -172,11 +208,11 @@ pub struct FileSidecarWatchSet {
   pub mut last_drain_n : Int
 }
 
-pub fn FileSidecarWatchSet::open(max_override~ : Int = 0) -> FileSidecarWatchSet {
+pub fn FileSidecarWatchSet::open(max_override~ : Int = 0, root_mode~ : Bool = false) -> FileSidecarWatchSet {
   let fd = unsafe { hu_file_watch_open() }
   let raw_max = if max_override > 0 { max_override } else { unsafe { hu_file_watch_max_watches() } }
   let max_w = if raw_max > 0 { raw_max } else { 1 }
-  FileSidecarWatchSet::{ fd, max_watches: max_w, wd_to_path: Map::new(), wd_extra_paths: Map::new(), path_to_wd: Map::new(), data_wd: -1, capped: fd < 0, last_err: 0, last_drain_n: 0 }
+  FileSidecarWatchSet::{ fd, max_watches: max_w, root_mode, wd_to_path: Map::new(), wd_extra_paths: Map::new(), path_to_wd: Map::new(), data_wd: -1, capped: fd < 0, last_err: 0, last_drain_n: 0 }
 }
 
 pub fn FileSidecarWatchSet::count(self : FileSidecarWatchSet) -> Int {
@@ -240,7 +276,7 @@ fn fsw_unlink_wd_path(self : FileSidecarWatchSet, path : String, wd : Int) -> Bo
 /// Multiple symlink-alias display paths may share one kernel `wd`; `Missing` (`ENOENT`/`ENOTDIR`)
 /// and `Unreadable` (`EACCES`/`EPERM`) never set `capped`. When `path` is replaced with a new
 /// inode (`old_wd != wd`), old directory and descendant watches are purged before registering `wd`.
-pub fn FileSidecarWatchSet::ensure(self : FileSidecarWatchSet, path : String, is_data~ : Bool = false) -> EnsureWatch {
+pub fn FileSidecarWatchSet::ensure(self : FileSidecarWatchSet, path : String, is_data~ : Bool = false, is_home~ : Bool = false) -> EnsureWatch {
   if self.fd < 0 {
     self.capped = true
     return EnsureWatch::Capped
@@ -249,11 +285,16 @@ pub fn FileSidecarWatchSet::ensure(self : FileSidecarWatchSet, path : String, is
     return EnsureWatch::Missing
   }
   let old_wd_opt = self.path_to_wd.get(path)
+  match old_wd_opt {
+    Some(old_wd) if self.root_mode => { if is_data { self.data_wd = old_wd }; return EnsureWatch::WatchedExisting }
+    _ => ()
+  }
   if !is_data && old_wd_opt.is_none() && self.wd_to_path.length() >= self.max_watches {
     self.capped = true
     return EnsureWatch::Capped
   }
-  let wd = unsafe { hu_file_watch_add(self.fd, path.as_cstr()) }
+  let kind_flag = if is_data { 1 } else if is_home { 2 } else { 0 }
+  let wd = if self.root_mode { unsafe { hu_file_watch_add_root(self.fd, path.as_cstr(), kind_flag) } } else { unsafe { hu_file_watch_add(self.fd, path.as_cstr()) } }
   let _ = path.length()
   if wd < 0 {
     if wd == FILE_SIDECAR_ERR_ENOENT || wd == FILE_SIDECAR_ERR_ENOTDIR {
@@ -415,6 +456,37 @@ pub fn FileSidecarWatchSet::drain(self : FileSidecarWatchSet) -> (Array[String],
   (dirty, cfg_dirty, q_ov, false)
 }
 
+/// Drain recursive root-mode events: `(dirty_root_rel, root_changed, cfg_dirty, q_overflow, fatal)`.
+pub fn FileSidecarWatchSet::drain_paths(self : FileSidecarWatchSet) -> (Array[(String, String)], Array[String], Bool, Bool, Bool) {
+  let dirty : Array[(String, String)] = []
+  let root_changed : Array[String] = []
+  if self.fd < 0 { return (dirty, root_changed, false, false, true) }
+  let wds = Bytes::new(FILE_SIDECAR_DRAIN_CAP * 4)
+  let fls = Bytes::new(FILE_SIDECAR_DRAIN_CAP * 4)
+  let pbuf = Bytes::new(FILE_SIDECAR_PATHS_CAP)
+  let ov = Bytes::new(4)
+  let n = unsafe { hu_file_watch_drain_paths(self.fd, bytes_data_ptr(wds), bytes_data_ptr(fls), FILE_SIDECAR_DRAIN_CAP, bytes_data_ptr(pbuf), FILE_SIDECAR_PATHS_CAP, bytes_data_ptr(ov)) }
+  self.last_drain_n = n
+  if n < 0 { return (dirty, root_changed, false, false, true) }
+  let mut cfg_dirty = false
+  let mut off = 0
+  for i in 0..<n {
+    let wd = fsw_read_i32_le(wds, i * 4)
+    let flag = fsw_read_i32_le(fls, i * 4)
+    let mut end = off
+    while end < FILE_SIDECAR_PATHS_CAP && pbuf[end] != (0 as Byte) { end = end + 1 }
+    let rel = pbuf.slice(off, end).to_string()
+    off = end + 1
+    match self.wd_to_path.get(wd) {
+      Some(root) => if flag == FILE_SIDECAR_FLAG_ROOT_CHANGED {
+        if !root_changed.contains(root) { root_changed.push(root) }
+      } else if self.data_wd >= 0 && wd == self.data_wd { cfg_dirty = true } else if flag == FILE_SIDECAR_FLAG_DIRTY { dirty.push((root, rel)) }
+      None => ()
+    }
+  }
+  (dirty, root_changed, cfg_dirty, fsw_read_i32_le(ov, 0) != 0, false)
+}
+
 pub fn FileSidecarWatchSet::close(self : FileSidecarWatchSet) -> Unit {
   if self.fd >= 0 { unsafe { hu_file_watch_close(self.fd) } }
   self.wd_to_path.clear()
@@ -476,38 +548,6 @@ fn file_sidecar_root_covered(path : String, roots : Array[String]) -> Bool {
 
 fn file_sidecar_backoff_next(cur : Int64) -> Int64 {
   if cur <= 0L { FILE_SIDECAR_RETRY_BASE_MS } else if cur * 2L > FILE_SIDECAR_RETRY_MAX_MS { FILE_SIDECAR_RETRY_MAX_MS } else { cur * 2L }
-}
-
-fn file_sidecar_open_ws_retry(w : World, stop : host_runtime::CancelToken, max_override : Int) -> Option[FileSidecarWatchSet] {
-  let mut retry = 0L
-  let mut logged = false
-  while !host_runtime::cancelled(stop) {
-    let ws = FileSidecarWatchSet::open(max_override=max_override)
-    if ws.fd >= 0 { return Some(ws) }
-    if !logged {
-      io_eprintln(w, "file_sidecar: inotify unavailable, backing off")
-      logged = true
-    }
-    retry = file_sidecar_backoff_next(retry)
-    stop.wait_ms(retry)
-  }
-  None
-}
-
-fn file_sidecar_open_reactor_retry(w : World, stop : host_runtime::CancelToken) -> Option[host_runtime::Reactor[Int]] {
-  let mut retry = 0L
-  let mut logged = false
-  while !host_runtime::cancelled(stop) {
-    match host_runtime::Reactor::open(w, stop) {
-      Ok(rx) => return Some(rx)
-      Err(_) => {
-        if !logged { io_eprintln(w, "file_sidecar: reactor unavailable, backing off"); logged = true }
-        retry = file_sidecar_backoff_next(retry)
-        stop.wait_ms(retry)
-      }
-    }
-  }
-  None
 }
 
 fn file_sidecar_track_recent(recent : Map[String, Int], paths : Array[String]) -> Unit {

@@ -8,10 +8,9 @@ import { build } from "esbuild";
 import { rulesWasm } from "./rules-wasm.ts";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { SITES, workerdConfig } from "./config.ts";
+import { SITES, workerdBinary, workerdConfig } from "./config.ts";
 
 const CLOUD = join(import.meta.dirname, "..");
 const REPO = join(CLOUD, "..");
@@ -27,14 +26,6 @@ const WORKERS: Record<string, string> = {
   "mail.js": "selfhost/mail.ts",
   "setup.js": "selfhost/setup.ts",
 };
-
-/** workerd's binary for this machine, as the `workerd` package installed it. */
-function workerdBinary(): string {
-  const arch = { x64: "64", arm64: "arm64" }[process.arch as string];
-  if (!arch || !["linux", "darwin"].includes(process.platform)) throw new Error(`no workerd for ${process.platform}-${process.arch}`);
-  const from = createRequire(createRequire(join(CLOUD, "package.json")).resolve("workerd/package.json"));
-  return from.resolve(`@cloudflare/workerd-${process.platform}-${arch}/bin/workerd`);
-}
 
 if (!values["sites-built"] && !values["no-sites"]) execFileSync("pnpm", ["run", "build:cloud"], { cwd: REPO, stdio: "inherit" });
 for (const site of Object.keys(SITES)) if (!values["no-sites"] && !existsSync(join(REPO, "dist", `cloud-${site}`, "index.html")) && site !== "preview") throw new Error(`no dist/cloud-${site}: pnpm run build:cloud`);
@@ -63,7 +54,7 @@ for (const site of Object.keys(SITES)) {
   else cpSync(join(REPO, "dist", `cloud-${site}`), join(out, "sites", site), { recursive: true });
 }
 cpSync(join(REPO, "pion/rules/js/rules.wasm"), join(out, "workers/rules.wasm"));
-cpSync(workerdBinary(), join(out, "bin", "workerd"));
+cpSync(workerdBinary(CLOUD), join(out, "bin", "workerd"));
 chmodSync(join(out, "bin", "workerd"), 0o755);
 writeFileSync(join(out, "config.capnp"), workerdConfig());
 cpSync(join(import.meta.dirname, "run"), join(out, "run"));

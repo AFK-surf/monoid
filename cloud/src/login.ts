@@ -5,7 +5,7 @@ import { asOrigin } from "./guests.ts";
 import { asProductOf } from "./here.ts";
 import { appleAccount, appleAuthorizeUrl, appleConfigured, appleIdentity, appleName, sealAppleToken } from "./apple";
 import { mailConfigured, sendCode } from "./mail";
-import { API_KEY_RATE } from "./limits";
+import { consumeLoginRate } from "./login-limiter";
 import { passwordAccounts, passwordIdentity } from "./password";
 export { devicePage } from "./page";
 
@@ -21,9 +21,12 @@ export function signedInPage(lang: Lang, app: string | null): Response {
 import { DurableObject } from "cloudflare:workers";
 import { ulid } from "ulid";
 import type { Confirmed } from "./account";
-import type { Env } from "./env";
-import { CODE_TTL_SEC, HANDOVER_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, mailDomain, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
+import type { Env, EnvBase } from "./env";
+import { CODE_TTL_SEC, HANDOVER_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
 import { IDENTITY_TOKEN_TYPE, lookupIdentityClient, signIdentityToken, validIdentityRedirect, type IdentityClient } from "./grants";
+
+/** The limiter (login-limiter.ts), where this module's callers have always found it. */
+export { LoginLimiter, checkApiKeyRate, consumeLoginRate, recordApiKeyFailure } from "./login-limiter";
 
 type Attempt = {
   redirect: string;
@@ -96,12 +99,6 @@ type Attempt = {
   afkOrigin?: string;
 };
 
-function emailDomainOf(email: string): string | undefined {
-  const at = email.indexOf("@");
-  if (at <= 0 || email.indexOf("@", at + 1) !== -1) return undefined;
-  return mailDomain(email.slice(at + 1));
-}
-
 /** Google's "G", in its own colours, before 使用 Google 账号继续 (as Google's sign-in buttons have it). */
 const GOOGLE_MARK =
   '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
@@ -121,7 +118,7 @@ const RESEND_SEC = 60;
 const EMAIL = /^[^\s@]{1,64}@[^\s@.][^\s@]{0,189}$/;
 
 /** Six digits, each as likely. */
-function newMailCode(): string {
+export function newMailCode(): string {
   for (;;) {
     const n = crypto.getRandomValues(new Uint32Array(1))[0]!;
     // 4 294 000 000 is a multiple of a million: the rest would make the low codes likelier.
@@ -135,7 +132,7 @@ function cookieName(origin: string, id: string) {
 function cookie(origin: string, id: string, value: string, age: number) {
   return `${cookieName(origin, id)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${origin.startsWith("https:") ? "; Secure" : ""}`;
 }
-function cookieOf(request: Request, origin: string, id: string): string {
+export function cookieOf(request: Request, origin: string, id: string): string {
   return (
     (request.headers.get("cookie") ?? "")
       .split(";")
@@ -154,7 +151,7 @@ export function returnSource(redirect: string): string | undefined {
   }
 }
 
-function redirect(location: string, cookies: string): Response {
+export function redirect(location: string, cookies: string): Response {
   return new Response(null, {
     status: 302,
     headers: {
@@ -173,14 +170,14 @@ function legalLink(lang: Lang, page: "terms" | "privacy"): string {
 
 /** Where a sign-in that ended can be begun again: the web page it came from (an https callback the cloud lets a
  * sign-in return to), never an app's scheme or a loopback listener, whose sign-in starts again in the app. */
-function againFrom(env: Env, redirect: string | undefined): string | undefined {
+export function againFrom(env: EnvBase, redirect: string | undefined): string | undefined {
   if (!redirect || !validRedirect(env, redirect)) return undefined;
   const source = returnSource(redirect);
   return source?.startsWith("https://") ? source : undefined;
 }
 
 /** The page of a sign-in that ended (`title` says why): where it began, a button that begins it again. */
-function endedPage(lang: Lang, title: string, again?: string, cookies?: string, client?: IdentityClient | null): Response {
+export function endedPage(lang: Lang, title: string, again?: string, cookies?: string, client?: IdentityClient | null): Response {
   if (client) {
     const heading = tr(lang, title);
     const body = tr(lang, "cloud.login.identity.endedBody", { client: `<strong>${escape(client.displayName)}</strong>` });
@@ -194,6 +191,51 @@ function endedPage(lang: Lang, title: string, again?: string, cookies?: string, 
   }
   const button = again ? `<p class="links"><a class="button" href="${escape(again)}/login">${tr(lang, "cloud.login.ended.again")}</a></p>` : "";
   return devicePage(lang, tr(lang, title), `<p>${tr(lang, "cloud.login.ended.body")}</p>${button}`, cookies);
+}
+
+/** What `resolveLoginSources` asks: skip a discovery that is not needed (`includeAfk`, `includeOidc`) or known to fail. */
+export type LoginSourceOptions = { oidcFailed?: boolean; afkFailed?: boolean; includeAfk?: boolean; includeOidc?: boolean };
+/** The origins a sign-in page's form may go on to (`returnTo`, space-separated), and which providers' discovery failed. */
+export type LoginSources = { returnTo: string | undefined; oidcOrigin?: string; oidcUnavailable: boolean; afkOrigin?: string; afkUnavailable: boolean };
+
+/** Where a page's form may send the browser on to besides Google (page.ts): AFK, another OIDC provider and/or Apple.
+ * Callers can disable unused discovery fetches via `includeAfk` / `includeOidc` or skip a known-failing fetch via
+ * `afkFailed` / `oidcFailed`. */
+export async function resolveLoginSources(env: EnvBase, options: LoginSourceOptions = {}): Promise<LoginSources> {
+  const sources: string[] = [];
+  const includeAfk = options.includeAfk ?? true;
+  const includeOidc = options.includeOidc ?? true;
+  let afkOrigin: string | undefined;
+  let afkUnavailable = false;
+  if (includeAfk && afkConfigured(env)) {
+    if (options.afkFailed) {
+      afkUnavailable = true;
+    } else {
+      try {
+        afkOrigin = (await afkProvider(env)).authorization.origin;
+        sources.push(afkOrigin);
+      } catch {
+        afkUnavailable = true;
+        // Keep the other sign-in methods available during an AFK discovery outage.
+      }
+    }
+  }
+  let oidcOrigin: string | undefined;
+  let oidcUnavailable = false;
+  if (includeOidc && env.OIDC_ISSUER && providerConfigured(env)) {
+    if (options.oidcFailed) {
+      oidcUnavailable = true;
+    } else {
+      try {
+        oidcOrigin = new URL((await provider(env)).authorization).origin;
+        sources.push(oidcOrigin);
+      } catch {
+        oidcUnavailable = true;
+      }
+    }
+  }
+  if (appleConfigured(env)) sources.push("https://appleid.apple.com");
+  return { returnTo: sources.length ? sources.join(" ") : undefined, oidcOrigin, oidcUnavailable, afkOrigin, afkUnavailable };
 }
 
 /** One login attempt, single-use callback and PKCE code, removed on its alarm. */
@@ -552,7 +594,7 @@ export class LoginAttempt extends DurableObject<Env> {
       if (effectiveProvider !== "apple" && reqUrl.searchParams.get("prompt") === "select_account") {
         attempt.afkPrompt = "select_account";
       }
-      // Save a direct AFK or Org SSO attempt only once the browser has a redirect or a form it can use.
+      // Save a direct AFK attempt only once the browser has a redirect or a form it can use.
       let response: Response | undefined;
       if (effectiveProvider === "afk") {
         try {
@@ -819,46 +861,6 @@ export class LoginAttempt extends DurableObject<Env> {
     return `${AFK_MARK}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}`;
   }
 
-  /** Where a page's form may send the browser on to besides Google (page.ts): AFK, another OIDC provider and/or Apple.
-   * Callers can disable unused discovery fetches via `includeAfk` / `includeOidc` or skip a known-failing fetch via
-   * `afkFailed` / `oidcFailed`. */
-  private async resolveSources(options: { oidcFailed?: boolean; afkFailed?: boolean; includeAfk?: boolean; includeOidc?: boolean } = {}): Promise<{ returnTo: string | undefined; oidcOrigin?: string; oidcUnavailable: boolean; afkOrigin?: string; afkUnavailable: boolean }> {
-    const sources: string[] = [];
-    const includeAfk = options.includeAfk ?? true;
-    const includeOidc = options.includeOidc ?? true;
-    let afkOrigin: string | undefined;
-    let afkUnavailable = false;
-    if (includeAfk && afkConfigured(this.#env)) {
-      if (options.afkFailed) {
-        afkUnavailable = true;
-      } else {
-        try {
-          afkOrigin = (await afkProvider(this.#env)).authorization.origin;
-          sources.push(afkOrigin);
-        } catch {
-          afkUnavailable = true;
-          // Keep the other sign-in methods available during an AFK discovery outage.
-        }
-      }
-    }
-    let oidcOrigin: string | undefined;
-    let oidcUnavailable = false;
-    if (includeOidc && this.#env.OIDC_ISSUER && providerConfigured(this.#env)) {
-      if (options.oidcFailed) {
-        oidcUnavailable = true;
-      } else {
-        try {
-          oidcOrigin = new URL((await provider(this.#env)).authorization).origin;
-          sources.push(oidcOrigin);
-        } catch {
-          oidcUnavailable = true;
-        }
-      }
-    }
-    if (appleConfigured(this.#env)) sources.push("https://appleid.apple.com");
-    return { returnTo: sources.length ? sources.join(" ") : undefined, oidcOrigin, oidcUnavailable, afkOrigin, afkUnavailable };
-  }
-
   private trackOidcOrigin(attempt: Attempt, oidcOrigin: string | undefined): void {
     const changed = attempt.oidcOrigin !== oidcOrigin;
     if (oidcOrigin) attempt.oidcOrigin = oidcOrigin;
@@ -878,7 +880,7 @@ export class LoginAttempt extends DurableObject<Env> {
    * `form-action` CSP before advancing state. */
   private async renderDevicePage(lang: Lang, id: string, attempt: Attempt, browser: string, options: { oidcFailed?: boolean; afkFailed?: boolean } = {}, status = 200): Promise<Response> {
     const afkMode = afkPrimary(this.#env);
-    const sources = await this.resolveSources({
+    const sources = await resolveLoginSources(this.#env, {
       ...options,
       includeAfk: afkMode,
       includeOidc: !afkMode,
@@ -924,7 +926,7 @@ export class LoginAttempt extends DurableObject<Env> {
   private async choosePage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string, options: { oidcFailed?: boolean; afkFailed?: boolean; status?: number } = {}): Promise<Response> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
-    const sources = await this.resolveSources(options);
+    const sources = await resolveLoginSources(this.#env, options);
     const returnOrigin = attempt.device ? undefined : returnSource(attempt.redirect);
     const returnToParts = [
       ...(sources.returnTo ? sources.returnTo.split(" ") : []),
@@ -1320,130 +1322,6 @@ export class LoginAttempt extends DurableObject<Env> {
   }
 }
 
-/** Only login creation reaches this object, keyed by a salted address hash. */
-export class LoginLimiter extends DurableObject<Env> {
-  async consume(): Promise<boolean> {
-    const now = nowSeconds();
-    const minute = Math.floor(now / 60);
-    const day = Math.floor(now / 86400);
-    const old = this.ctx.storage.kv.get<{
-      minute: number;
-      short: number;
-      day: number;
-      daily: number;
-    }>("limits");
-    const next = {
-      minute,
-      day,
-      short: old?.minute === minute ? old.short : 0,
-      daily: old?.day === day ? old.daily : 0,
-    };
-    const times = Math.max(1, Math.floor(Number(this.env.LOGIN_LIMIT_TIMES ?? 1)) || 1);
-    if (next.short >= 10 * times || next.daily >= 100 * times) return false;
-    next.short++;
-    next.daily++;
-    this.ctx.storage.kv.put("limits", next);
-    await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000);
-    return true;
-  }
-  async #consumeScaledBucket(key: string, shortMax: number, dailyMax: number): Promise<boolean> {
-    const now = nowSeconds();
-    const minute = Math.floor(now / 60);
-    const day = Math.floor(now / 86400);
-    const old = this.ctx.storage.kv.get<{
-      minute: number;
-      short: number;
-      day: number;
-      daily: number;
-    }>(key);
-    const next = {
-      minute,
-      day,
-      short: old?.minute === minute ? old.short : 0,
-      daily: old?.day === day ? old.daily : 0,
-    };
-    const times = Math.max(1, Math.floor(Number(this.env.LOGIN_LIMIT_TIMES ?? 1)) || 1);
-    if (next.short >= shortMax * times || next.daily >= dailyMax * times) return false;
-    next.short++;
-    next.daily++;
-    this.ctx.storage.kv.put(key, next);
-    await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000); // timer: daily cleanup deadline for org SSO login rate-limit bucket
-    return true;
-  }
-  /** One code sent to an email, this object keyed by its salted hash: 5 an hour, 10 a day. */
-  async consumeMail(): Promise<boolean> {
-    const now = nowSeconds();
-    const hour = Math.floor(now / 3600);
-    const day = Math.floor(now / 86400);
-    const old = this.ctx.storage.kv.get<{ hour: number; hourly: number; day: number; daily: number }>("mail");
-    const next = { hour, day, hourly: old?.hour === hour ? old.hourly : 0, daily: old?.day === day ? old.daily : 0 };
-    if (next.hourly >= 5 || next.daily >= 10) return false;
-    next.hourly++;
-    next.daily++;
-    this.ctx.storage.kv.put("mail", next);
-    await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000);
-    return true;
-  }
-  /**
-   * Checks auth-failure and burst quotas for API keys (`sfa_` / `sfpk_`) in one RPC before hitting the singleton
-   * Directory DO, reusing LOGIN_LIMITS with zero new bindings.
-   */
-  async checkAndConsumeApi(
-    windowSec: number,
-    maxReq: number,
-    failWindowSec: number,
-    maxFail: number,
-  ): Promise<{ ok: boolean; retryAfter: number }> {
-    const now = nowSeconds();
-    const failWin = Math.floor(now / failWindowSec);
-    const failOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_fail");
-    const failCount = failOld?.window === failWin ? failOld.count : 0;
-    if (failCount >= maxFail) {
-      return { ok: false, retryAfter: Math.max(1, (failWin + 1) * failWindowSec - now) };
-    }
-    const reqWin = Math.floor(now / windowSec);
-    const reqOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_req");
-    const reqCount = reqOld?.window === reqWin ? reqOld.count : 0;
-    if (reqCount >= maxReq) {
-      return { ok: false, retryAfter: Math.max(1, (reqWin + 1) * windowSec - now) };
-    }
-    this.ctx.storage.kv.put("api_req", { window: reqWin, count: reqCount + 1 });
-    const expireMs = Math.max((reqWin + 2) * windowSec, (failWin + 2) * failWindowSec) * 1000;
-    await this.ctx.storage.setAlarm(expireMs);
-    return { ok: true, retryAfter: 0 };
-  }
-  /** Records a failed API-key authentication (`sfa_` / `sfpk_` 401) in the same per-address limiter bucket. */
-  async recordApiFailure(failWindowSec: number): Promise<void> {
-    const now = nowSeconds();
-    const failWin = Math.floor(now / failWindowSec);
-    const failOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_fail");
-    const failCount = failOld?.window === failWin ? failOld.count : 0;
-    this.ctx.storage.kv.put("api_fail", { window: failWin, count: failCount + 1 });
-    await this.ctx.storage.setAlarm((failWin + 2) * failWindowSec * 1000);
-  }
-  async alarm() {
-    await this.ctx.storage.deleteAll();
-  }
-}
-
-async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc") {
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${kind}:${ip}`));
-}
-
-export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<{ ok: boolean; retryAfter: number }> {
-  return (await apiKeyLimiter(env, request, kind)).checkAndConsumeApi(
-    API_KEY_RATE.windowSec,
-    API_KEY_RATE.maxReq,
-    API_KEY_RATE.failWindowSec,
-    API_KEY_RATE.maxFail,
-  );
-}
-
-export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<void> {
-  await (await apiKeyLimiter(env, request, kind)).recordApiFailure(API_KEY_RATE.failWindowSec);
-}
-
 export async function googleStart(env: Env, request: Request, provider?: "apple" | "afk"): Promise<Response> {
   const url = new URL(request.url);
   const state = url.searchParams.get("state") ?? "";
@@ -1471,9 +1349,3 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
     identity,
   );
 }
-
-export async function consumeLoginRate(env: Env, request: Request): Promise<boolean> {
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:${ip}`)).consume();
-}
-

@@ -203,7 +203,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       open_letters(src, r, 7.0)
       sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
-    "chat-agent" | "chat-agent-move" | "chat-handoff-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
+    "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-first" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" => open_agent(src, r, "s-c1")
     "chat-job-remote" => open_job(src, r, "j-pack")
     "chat-jobs-unified" | "chat-jobs" => open_chat_jobs(src, r)
     // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
@@ -763,12 +763,15 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
       sfbase::bars_picked.set(Some((sets, 1)))
     }
   }
-  // 远程's workbench's tabs as it was (实验性功能's remoteWorkspace off, sfbase's remote_tabs): Willow's desktop, a tab of
-  // its browser and a terminal (place-remote-tabs)
+  // 远程's workspace's tabs (sfbase's remote_space): Willow's desktop, a tab of its browser and a terminal (place-remote-tabs)
   if mode == "place-remote-tabs" {
-    sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
-    sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "发布清单 - localhost:5173", until_gone: false })) |> ignore
-    sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "发布清单 - localhost:5173", until_gone: false })) |> ignore
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    let tabs = sfbase::remote_space_tabs("ws1")
+    if !tabs.is_empty() {
+      sfbase::remote_space_select("ws1", tabs[tabs.length() - 1].id)
+    }
   }
   // 远程's workspace's tabs (sfbase's remote_space): a terminal, Willow's desktop and the person's own tab of its
   // browser opened today, the terminal shown (place-remote-arc), the sidebar folded (place-remote-folded)
@@ -1024,6 +1027,11 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode.starts_with("plugin-view-chat-list") {
     // (a workspace plugin's full-width chat_list view: board, calendar, and gantt over normalized OP_UI_DATA)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-chat-list/status_board"))
+  } else if mode.starts_with("plugin-view-team-views") {
+    // (the built-in team multi-view chat_list plugin: board, calendar, gantt, and workload overlap radar)
+    // Align fixture clock to Friday 2026-09-25 14:00 UTC before the first OP_UI_DATA request.
+    sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+    sfbase::app.nav.replace(.Place("plugin:builtin/monoid.team-views/team_board"))
   } else if mode == "place-stations-overview" || mode.starts_with("place-stations-overview-fleet") {
     // (-fleet: a workspace of real size, settings' fleet_fixture.pion)
     sfbase::app.nav.replace(.Place("stations"))

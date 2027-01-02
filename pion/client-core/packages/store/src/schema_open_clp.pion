@@ -1,0 +1,66 @@
+// Team Views (`chat_clp`) raw-SQL object names and open-time readiness probe,
+// split out of `schema_open.pion` to keep that file within the 1,500-line limit.
+
+import "sql"
+
+fn chat_clp_raw_sql_names() -> Array[String] {
+  [
+    "chat_clp_state",
+    "chat_clp_pos",
+    "chat_clp_meta",
+    "chat_clp_meta_list",
+    "chat_clp_meta_status",
+    "chat_clp_meta_active",
+    "chat_clp_meta_dirty",
+    "chat_clp_meta_overflow",
+    "chat_clp_meta_station",
+    "chat_clp_meta_time",
+    "chat_clp_meta_unread",
+    "chat_clp_meta_created",
+    "chat_clp_meta_created_asc",
+    "chat_clp_meta_st_unread",
+    "chat_clp_meta_st_created",
+    "chat_clp_meta_st_time",
+    "chat_clp_meta_span",
+    "chat_clp_meta_working",
+    "chat_clp_meta_mine",
+    "chat_clp_meta_st_mine",
+    "chat_clp_meta_mine_unread",
+    "chat_clp_meta_arch_st",
+    "chat_clp_person",
+    "chat_clp_person_pid",
+    "chat_clp_person_cand",
+    "chat_clp_person_cand_mine",
+    "chat_clp_person_unread",
+    "chat_clp_tag",
+    "chat_clp_tag_cand",
+    "chat_clp_tag_cand_mine",
+    "chat_clp_tag_unread",
+    "chat_clp_span",
+    "chat_clp_span_row",
+    "chat_clp_gram",
+    "chat_clp_gram_row",
+    "chat_clp_ins",
+    "chat_clp_upd_flags",
+    "chat_clp_upd_vis",
+    "chat_clp_upd_json",
+    "chat_clp_upd_key",
+    "chat_clp_del",
+  ]
+}
+
+fn note_chat_clp_open(db : sql::Sql, names : Map[String, Bool], station_triggers : Map[String, String]) -> Unit {
+  // (`chat.clp`: installed on demand on first Team Views access, never eagerly in `open_account_db`)
+  if names.contains("chat_clp_state") {
+    db.tasks_later.set("chat.clp", true)
+    if names.contains("chat_clp_meta") && names.contains("chat_clp_person") && names.contains("chat_clp_gram") &&
+    names.contains("chat_clp_tag") && names.contains("chat_clp_span") &&
+    !names.contains("chat_clp_pos") && !names.contains("chat_clp_meta_status") && !names.contains("chat_clp_meta_span") &&
+    names.contains("chat_clp_upd_vis") && names.contains("chat_clp_meta_mine_unread") &&
+    station_triggers.get("chat_clp_state").unwrap_or("").contains("cursor_rowid") &&
+    station_triggers.get("chat_clp_person").unwrap_or("").contains("unread") &&
+    station_triggers.get("chat_clp_upd_json").unwrap_or("").contains("OLD.made IS NEW.made") {
+      db.verified_tables.set("chat_clp_installed", true)
+    }
+  }
+}

@@ -295,7 +295,10 @@ async function made(): Promise<Response> {
  * The catalog made afresh (the cron's, hourly): kept for this place's askers, and when it changed, every station told,
  * naming its ETag (they ask for it by that: `serveModels` makes it afresh where a place keeps an older one).
  */
-export async function checkModels(env: Env): Promise<void> {
+/** The bindings checkModels reads: the Directory's alone by the one call it makes of it. */
+type ModelsEnv = Pick<Env, "PUBLIC_ORIGIN"> & { DIRECTORY: { getByName(name: string): { modelsMade(etag: string): Promise<unknown> } } };
+
+export async function checkModels(env: ModelsEnv): Promise<void> {
   const answer = await made();
   const etag = normalizeEtag(answer.headers.get("etag"));
   const cache = popCache();

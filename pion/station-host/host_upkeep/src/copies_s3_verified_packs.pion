@@ -110,6 +110,7 @@ fn s3_verified_packs_encode(
     records.push(VerifiedPackRecord::{
       locator: locator,
       expires_at_wall_ms: exp_wall,
+      recorded_seq: vp.recorded_seq,
       hash32s: hash32s,
       others: others,
       wire_len: rec_len,
@@ -133,6 +134,7 @@ fn s3_verified_packs_encode(
     out
   }
   if kept.length() == 0 { return None }
+  let kept_fifo = vp_sort_records_fifo(kept)
   let buf = Bytes::new(total_wire)
   buf[0] = 86.to_byte(); buf[1] = 80.to_byte(); buf[2] = 48.to_byte(); buf[3] = 50.to_byte() // "VP02"
   let mut off = vp_write_i64_be(buf, 4, wall_now_ms)
@@ -141,8 +143,8 @@ fn s3_verified_packs_encode(
   off = vp_write_bytes(buf, off, bid_bytes)
   off = vp_write_u16_be(buf, off, pid_bytes.length())
   off = vp_write_bytes(buf, off, pid_bytes)
-  off = vp_write_u32_be(buf, off, kept.length())
-  for r in kept {
+  off = vp_write_u32_be(buf, off, kept_fifo.length())
+  for r in kept_fifo {
     let loc_bytes = r.locator.to_bytes()
     off = vp_write_i64_be(buf, off, r.expires_at_wall_ms)
     off = vp_write_u16_be(buf, off, loc_bytes.length())
@@ -292,6 +294,7 @@ fn s3_verified_packs_decode(
       entries: entries,
       expires_at_mono_ms: exp_mono,
       expires_at_wall_ms: exp_wall,
+      recorded_seq: (loaded.length() + 1).to_int64(),
     }))
     total_entries += entries.length()
     if !has_mono || exp_mono < e_mono { e_mono = exp_mono; has_mono = true }
@@ -300,6 +303,7 @@ fn s3_verified_packs_decode(
   if off != plain.length() { return Err("verified_packs trailing bytes") }
   out.packs.clear()
   for pair in loaded { out.packs.set(pair.0, pair.1) }
+  out.next_record_seq = loaded.length().to_int64()
   out.total_entries = total_entries
   out.earliest_expires_at_mono_ms = if has_mono { e_mono } else { 0L }
   out.earliest_expires_at_wall_ms = if has_wall { e_wall } else { 0L }

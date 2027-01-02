@@ -25,11 +25,33 @@ pub struct CopyDeletion {
   pub created : Int64
 }
 
+/// Ensure both `copy_deletions` indexes exist (e.g. after hot handover skipped non-fatal DDL on busy lock).
+pub fn copy_deletions_ensure_indexes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has = db.has_schemas([("table", "copy_deletions"), ("index", "copy_deletions_ws_station"), ("index", "copy_deletions_tuple")])?
+  if !has[0] { return Ok(()) }
+  if !has[1] { db.exec(COPY_DELETIONS_WS_STATION_DDL)? }
+  if !has[2] { db.exec(COPY_DELETIONS_TUPLE_DDL)? }
+  Ok(())
+}
+
+// Keep SQLite free to pick `copy_deletions_ws_station` / `copy_deletions_tuple` without `INDEXED BY` so minimal test DBs work too.
+pub let COPY_DELETIONS_DISTINCT_WS_SQL : String = "WITH RECURSIVE wss(ws) AS (SELECT (SELECT ws FROM copy_deletions ORDER BY ws LIMIT 1) UNION ALL SELECT (SELECT ws FROM copy_deletions WHERE ws>wss.ws ORDER BY ws LIMIT 1) FROM wss WHERE wss.ws IS NOT NULL) SELECT ws FROM wss WHERE ws IS NOT NULL"
+pub let COPY_DELETIONS_DISTINCT_ST_SQL : String = "WITH RECURSIVE sts(st) AS (SELECT (SELECT station FROM copy_deletions WHERE ws=?1 ORDER BY station LIMIT 1) UNION ALL SELECT (SELECT station FROM copy_deletions WHERE ws=?1 AND station>sts.st ORDER BY station LIMIT 1) FROM sts WHERE sts.st IS NOT NULL) SELECT st FROM sts WHERE st IS NOT NULL"
+pub let COPY_DELETIONS_LEFT_SQL : String = "SELECT id FROM copy_deletions WHERE ws=?1 AND station=?2 AND again=0"
+pub let COPY_DELETIONS_SPREAD_INSERT_SQL : String = "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again) SELECT DISTINCT q.ws,?2,q.session_key,q.session_created_at,q.again FROM copy_deletions q WHERE q.ws=?1 AND q.station='' AND NOT EXISTS (SELECT 1 FROM copy_deletions o WHERE o.ws=q.ws AND o.session_key=q.session_key AND o.session_created_at=q.session_created_at AND o.station=?2)"
+pub let COPY_DELETIONS_SPREAD_DELETE_WS_SQL : String = "DELETE FROM copy_deletions WHERE ws=?1 AND station=''"
+pub let COPY_DELETIONS_DELETE_PAIR_SQL : String = "DELETE FROM copy_deletions WHERE ws=?1 AND station=?2"
+pub let COPY_DELETIONS_OWED_NOW_SQL : String = "SELECT id FROM copy_deletions WHERE ws=?1 AND session_key=?2 AND session_created_at=?3 AND station=?4"
+
 // Whatever the cloud archive has or was asked: a station without any backup may have an old copy about. A chat on its
 // way to or from another station, or put out of sight as its workspace was left, is not one deleted here.
 fn enqueue_copy_deletion_in_tx(t : sql_db::Db, key : String, home : String) -> Result[Unit, sql_db::SqlError] {
   // (made as the store opens: here it would have every answer the process keeps read whole again)
-  if !t.has_schema("table", "copy_deletions")? { t.exec(COPY_DELETIONS_DDL)? }
+  if !t.has_schema("table", "copy_deletions")? {
+    t.exec(COPY_DELETIONS_DDL)?
+    t.exec(COPY_DELETIONS_WS_STATION_DDL)?
+    t.exec(COPY_DELETIONS_TUPLE_DDL)?
+  }
   let kept = if t.has_schema("table", "station_home_ws")? { "(SELECT NULLIF(home,'') FROM station_home_ws WHERE id=1)" } else { "NULL" }
   let _ = t.run(
     "INSERT INTO copy_deletions (ws,session_key,session_created_at) SELECT w.ws,w.key,w.created_at FROM " +
@@ -39,35 +61,75 @@ fn enqueue_copy_deletion_in_tx(t : sql_db::Db, key : String, home : String) -> R
   Ok(())
 }
 
+// Two-stage skip-scan over `(ws, station, id)` in ascending `(ws, station)` order; keeps `ws=''` and `station=''`.
+fn copy_deletions_distinct_pairs(db : sql_db::Db) -> Result[Array[(String, String)], sql_db::SqlError] {
+  let wss : Array[String] = []
+  for r in db.all(COPY_DELETIONS_DISTINCT_WS_SQL, [])? { wss.push(row_str(r, "ws")) }
+  let out : Array[(String, String)] = []
+  for ws in wss {
+    let ws_j = base_codec::json_str(ws)
+    for r in db.all(COPY_DELETIONS_DISTINCT_ST_SQL, [ws_j])? { out.push((ws, row_str(r, "st"))) }
+  }
+  Ok(out)
+}
+
+fn copy_deletions_classify(pairs : Array[(String, String)], peers_by_ws : Map[String, Map[String, Bool]]) -> (Array[String], Array[(String, String)], Array[(String, String)]) {
+  let (unspread_ws, gone_known, gone_other) : (Array[String], Array[(String, String)], Array[(String, String)]) = ([], [], [])
+  for pair in pairs {
+    if pair.1 == "" {
+      unspread_ws.push(pair.0)
+    } else {
+      match peers_by_ws.get(pair.0) {
+        Some(peers) => if !peers.contains(pair.1) { gone_known.push(pair) }
+        None => gone_other.push(pair)
+      }
+    }
+  }
+  (unspread_ws, gone_known, gone_other)
+}
+
 /// What is owed to whole workspaces, spread over the other stations of each (`rosters`: a workspace's stations, this one
 /// `here` among them or not); what a station or a workspace no longer there was owed goes, a station gone unasked taken
 /// for one that answered late. Known rosters only.
 pub fn copy_deletions_spread(db : sql_db::Db, here : String, rosters : Map[String, Array[String]]) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "copy_deletions")? { return Ok(()) }
-  let pairs : Array[base_codec::Json] = []
+  let peers_by_ws : Map[String, Map[String, Bool]] = Map::new()
   for ws in rosters.keys() {
     for s in rosters[ws] {
-      if s != here { pairs.push(base_codec::json_arr([base_codec::json_str(ws), base_codec::json_str(s)])) }
+      if s != here {
+        let peers = match peers_by_ws.get(ws) { Some(m) => m; None => Map::new() }
+        peers.set(s, true)
+        peers_by_ws.set(ws, peers)
+      }
     }
   }
-  let there = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))
-  let is_there = "EXISTS (SELECT 1 FROM json_each(?1) p WHERE json_extract(p.value,'$[0]')=ws AND json_extract(p.value,'$[1]')=station)"
+  let (pre_unspread, pre_known, pre_other) = copy_deletions_classify(copy_deletions_distinct_pairs(db)?, peers_by_ws)
+  if pre_unspread.length() == 0 && pre_known.length() == 0 && pre_other.length() == 0 { return Ok(()) }
   db.tx_err(fn(t) {
+    let (unspread_ws, gone_known, gone_other) = copy_deletions_classify(copy_deletions_distinct_pairs(t)?, peers_by_ws)
+    if unspread_ws.length() == 0 && gone_known.length() == 0 && gone_other.length() == 0 { return Ok(()) }
     let left : Array[Int64] = []
-    for r in t.all("SELECT id FROM copy_deletions WHERE station<>'' AND again=0 " +
-      "AND ws IN (SELECT json_extract(value,'$[0]') FROM json_each(?1)) AND NOT " + is_there, [there])? { left.push(row_i64(r, "id")) }
+    for pair in gone_known {
+      for r in t.all(COPY_DELETIONS_LEFT_SQL, [base_codec::json_str(pair.0), base_codec::json_str(pair.1)])? { left.push(row_i64(r, "id")) }
+    }
     if left.length() > 0 {
       let _ = t.run("UPDATE copy_deletions SET tries=max(tries,1) WHERE id IN (SELECT value FROM json_each(?1))", [ids_param(left)])?
       copy_deletions_done_in_tx(t, left, false)?
     }
-    let _ = t.run(
-      "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again) " +
-      "SELECT DISTINCT q.ws,json_extract(p.value,'$[1]'),q.session_key,q.session_created_at,q.again " +
-      "FROM copy_deletions q JOIN json_each(?1) p ON json_extract(p.value,'$[0]')=q.ws " +
-      "WHERE q.station='' AND NOT EXISTS (SELECT 1 FROM copy_deletions o WHERE o.ws=q.ws " +
-      "AND o.station=json_extract(p.value,'$[1]') AND o.session_key=q.session_key AND o.session_created_at=q.session_created_at)",
-      [there])?
-    let _ = t.run("DELETE FROM copy_deletions WHERE station='' OR NOT " + is_there, [there])?
+    let unspread_seen : Map[String, Bool] = Map::new()
+    for ws in unspread_ws { unspread_seen.set(ws, true) }
+    for pair in gone_known {
+      if !unspread_seen.contains(pair.0) { unspread_seen.set(pair.0, true); unspread_ws.push(pair.0) }
+    }
+    for ws in unspread_ws {
+      let ws_j = base_codec::json_str(ws)
+      if let Some(peers) = peers_by_ws.get(ws) {
+        for peer in peers.keys() { let _ = t.run(COPY_DELETIONS_SPREAD_INSERT_SQL, [ws_j, base_codec::json_str(peer)])? }
+      }
+      let _ = t.run(COPY_DELETIONS_SPREAD_DELETE_WS_SQL, [ws_j])?
+    }
+    for pair in gone_known { let _ = t.run(COPY_DELETIONS_DELETE_PAIR_SQL, [base_codec::json_str(pair.0), base_codec::json_str(pair.1)])? }
+    for pair in gone_other { let _ = t.run(COPY_DELETIONS_DELETE_PAIR_SQL, [base_codec::json_str(pair.0), base_codec::json_str(pair.1)])? }
     Ok(())
   }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
 }
@@ -76,7 +138,7 @@ pub fn copy_deletions_spread(db : sql_db::Db, here : String, rosters : Map[Strin
 pub fn copy_deletions_owed(db : sql_db::Db) -> Result[Array[(String, String)], sql_db::SqlError] {
   if !db.has_schema("table", "copy_deletions")? { return Ok([]) }
   let out : Array[(String, String)] = []
-  for r in db.all("SELECT DISTINCT ws,station FROM copy_deletions WHERE station<>'' ORDER BY ws,station", [])? { out.push((row_str(r, "ws"), row_str(r, "station"))) }
+  for pair in copy_deletions_distinct_pairs(db)? { if pair.1 != "" { out.push(pair) } }
   Ok(out)
 }
 
@@ -92,12 +154,16 @@ pub fn copy_deletions_for(db : sql_db::Db, ws : String, station : String, most :
 
 /// The rows by which `station` is owed those of `list` now, whatever they were as it was asked.
 pub fn copy_deletions_owed_now(db : sql_db::Db, ws : String, station : String, list : Array[(String, Int64)]) -> Result[Array[Int64], sql_db::SqlError] {
-  let pairs : Array[base_codec::Json] = []
-  for d in list { pairs.push(base_codec::json_arr([base_codec::json_str(d.0), sql_db::int64_to_json(d.1)])) }
+  if list.length() == 0 { return Ok([]) }
+  let (ws_j, st_j) = (base_codec::json_str(ws), base_codec::json_str(station))
+  let seen : Map[Int64, Bool] = Map::new()
   let out : Array[Int64] = []
-  for r in db.all("SELECT id FROM copy_deletions WHERE ws=?1 AND station=?2 AND (session_key,session_created_at) IN " +
-    "(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?3))",
-    [base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))])? { out.push(row_i64(r, "id")) }
+  for d in list {
+    for r in db.all(COPY_DELETIONS_OWED_NOW_SQL, [ws_j, base_codec::json_str(d.0), sql_db::int64_to_json(d.1), st_j])? {
+      let id = row_i64(r, "id")
+      if !seen.contains(id) { seen.set(id, true); out.push(id) }
+    }
+  }
   Ok(out)
 }
 
@@ -111,6 +177,7 @@ fn ids_param(ids : Array[Int64]) -> base_codec::Json {
 /// more where it may have handed its copy on in between (above). One being asked at that moment may have looked before
 /// the copy came to it: its row is made anew, so that answer crosses nothing off and it is asked again.
 pub fn copy_deletions_done(db : sql_db::Db, ids : Array[Int64], had : Bool) -> Result[Unit, sql_db::SqlError] {
+  if ids.length() == 0 { return Ok(()) }
   db.tx_err(fn(t) { copy_deletions_done_in_tx(t, ids, had) }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
 }
 
@@ -140,6 +207,7 @@ fn copy_deletions_done_in_tx(t : sql_db::Db, ids : Array[Int64], had : Bool) -> 
 
 /// Not deleted there yet (`why`): still owed.
 pub fn copy_deletions_failed(db : sql_db::Db, ids : Array[Int64], why : String) -> Result[Unit, sql_db::SqlError] {
+  if ids.length() == 0 { return Ok(()) }
   let _ = db.run("UPDATE copy_deletions SET tries=tries+1,last_error=?2 WHERE id IN (SELECT value FROM json_each(?1))",
     [ids_param(ids), base_codec::json_str(station_common::truncate_utf8(why, 500))])?
   Ok(())

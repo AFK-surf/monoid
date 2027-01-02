@@ -718,7 +718,6 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       case "usageWorkload": return workload;
       case "vault": return { state: "fresh", stateKind: "unlocked", items: [{ id: "v1", name: "API_KEY", kind: "secret", updatedAt: 1_796_000_000_000 }] };
       case "longJobs": return { state: "fresh", items: [{ id: "j1", station: "ws-1/st-1", name: "Build web", status: "running", startedAt: 1_796_000_000_000 }] };
-      case "remoteTabs": return { state: "fresh", items: [{ id: "rt-1", station: "ws-1/st-1", kind: "terminal", title: "bash — Willow" }] };
       case "remoteFolders": return { state: "fresh", folders: [{ id: "f1", name: "Work", items: [{ id: "ri-1", folder: "f1", realm: "ws-1", station: "ws-1/st-1", kind: "terminal", title: "Willow shell" }] }], items: [] };
       case "driveRoots": return { state: "fresh", items: [{ id: "ws-1/st-1", name: "Willow", kind: "station" }] };
       case "drive": return { state: "fresh", path: "/", entries: [{ name: "README.md", kind: "file", size: 1024, mtime: 1_796_000_000_000 }] };

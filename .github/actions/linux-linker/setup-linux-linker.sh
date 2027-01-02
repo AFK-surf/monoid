@@ -110,7 +110,9 @@ fi
 exec cc "\$@"
 SH
     chmod +x "$wrapper"
-    if [ -n "${GITHUB_ENV:-}" ]; then
+    if [ "$MOLD_ARCH" = "x86_64" ]; then
+      echo "Skipping CC export on x86_64 so Pion v0.4.8 built-in elf_link_x64 stays active"
+    elif [ -n "${GITHUB_ENV:-}" ]; then
       printf 'CC=%s\n' "$wrapper" >> "$GITHUB_ENV"
     fi
     chosen="$ld_name"

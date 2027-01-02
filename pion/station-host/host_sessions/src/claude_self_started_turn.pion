@@ -108,12 +108,16 @@ struct ClaudeIdle {
   tasks : ClaudeTasks
   credential : ActiveCredential
   io : AgentIo
+  warm_init : Array[String]
 }
 
 fn claude_starts(frame : base_codec::Json, whole : Bool) -> Bool {
   match field(frame,"type") {
     "assistant" | "stream_event" | "user" | "result" => true
-    "system" if whole => field(frame,"subtype") == "init" || (field(frame,"subtype") == "status" && field(frame,"status") == "requesting")
+    "system" if whole => {
+      let sub = field(frame,"subtype")
+      sub == "init" || is_main_claude_fallback(frame) || (sub == "status" && field(frame,"status") == "requesting")
+    }
     _ => false
   }
 }
@@ -169,6 +173,12 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
           }
         }
         self.tasks.heard(raw,frame)
+        if kind == "system" && field(frame,"subtype") == "init" && !is_sidechain_or_subagent(frame) && !claude_frame_has_error(frame) {
+          let drained_m = field(frame,"model").trim()
+          if is_concrete_model(drained_m) && self.warm_init.length() > 0 && self.warm_init[0] != "" && !same_model_tier(self.warm_init[0], drained_m) {
+            self.warm_init[0] = ""
+          }
+        }
         if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
           match claude_refresh(Some(w),input,self.credential,frame,self.io.write,None) {
             Ok(_) => ()
@@ -281,6 +291,6 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)
   told_session(owner,key)
-  let input = RunnerInput::{mark: "", compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{mark: "", compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
 }

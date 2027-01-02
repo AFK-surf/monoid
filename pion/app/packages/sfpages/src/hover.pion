@@ -44,19 +44,6 @@ fn hover_reset() -> Unit {
 // moved to 00_init_order.pion: agent_card_mark
 
 ///|
-/// A tone's colour as a style says it (green, blue, red, amber; else subtle).
-fn tone_token(tone : String) -> ui::Color {
-  match tone {
-    "accent" => .Accent
-    "green" => .Positive
-    "blue" => ui::Color::Link
-    "red" => .Danger
-    "amber" | "warn" => .Warn
-    _ => .Subtle
-  }
-}
-
-///|
 /// The transcript entry of one of its latest lines, by its key (AgentCardLine): none for what it does now.
 fn line_entry(key : String) -> Option[Int] {
   if key == "now" {
@@ -173,38 +160,6 @@ pub struct ContextEntry {
 // moved to 00_init_order.pion: agent_card_name
 
 ///|
-/// Where it stands and its stop, side by side: its words what the stop leaves, the stop by their first line.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_stands
-
-///|
-/// Where it stands: 14 in, its dot (6, in its tone) at the first line's middle; that line's middle (its words 20 high)
-/// the stop's (24), 2 down.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_status
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_dot_room
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_dot
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_words
-
-///|
-/// Its latest lines: 14 in, 2 apart, 12, muted; what it does now in the words' colour; each one line.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_lines
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_lines_gap
-
-///|
 /// A line: as wide as the list, cut at its end; a gone one's copy over the list, at its padding.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: agent_card_line_box
@@ -212,10 +167,6 @@ pub struct ContextEntry {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: agent_card_line
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_now
 
 ///|
 /// The figures, side by side, 6 apart; each 7 by 9 in, 8 round, on the hover's ground: the figure 16 in 600 over its

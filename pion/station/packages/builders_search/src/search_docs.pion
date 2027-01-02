@@ -29,6 +29,7 @@ struct ThreadMsgState {
   sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
+  led : Bool
   surface : String
   title : String
   requested_messages : Bool
@@ -169,6 +170,7 @@ pub struct ReadingStepper {
   kinds : Option[Array[String]]
   asker : Asker
   archived : Bool
+  exclude_subchats : Bool
   words : Array[String]
   pub pages : Pages
   prefilter : Bool
@@ -231,6 +233,7 @@ pub struct ReadingStepper {
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
   mut has_handed_over_table : Option[Bool]
+  mut has_opened_chats_table : Option[Bool]
   mut phase : ReadingPhase
   pub mut scope_pending : Bool
   pub mut session_list_pending : Bool
@@ -324,6 +327,7 @@ pub fn ReadingStepper::new(
   words : Array[String],
   limit : Int,
   offset : Int,
+  exclude_subchats~ : Bool = false,
   prefilter~ : Bool = true,
   until_ms~ : Option[Int64] = None,
   now_ms~ : () -> Int64 = host_shim::now_ms,
@@ -343,6 +347,7 @@ pub fn ReadingStepper::new(
     kinds: kinds,
     asker: asker,
     archived: archived,
+    exclude_subchats: exclude_subchats,
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
@@ -399,6 +404,7 @@ pub fn ReadingStepper::new(
     edits_index: false,
     has_runtime_sessions_ordered: None,
     has_handed_over_table: None,
+    has_opened_chats_table: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
     session_list_pending: false,
@@ -906,6 +912,9 @@ fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : Thre
     ("authorKind", author_kind),
     ("author", author),
   ]
+  if st.led {
+    message_refs.push(("led", base_codec::json_bool(true)))
+  }
   match st.ws {
     Some(w) if sql_db::is_handed_ws(w) => message_refs.push(("handedOver", base_codec::json_bool(true)))
     _ => ()

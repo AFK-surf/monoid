@@ -90,7 +90,7 @@ fn plan_plugin_connects(
   data : String,
   ws : String,
   home : String,
-  plugins : Array[(String, String, Bool, Bool)],
+  plugins : Array[host_plugins::ConnectPluginEntry],
   cfg_connects : Array[host_connects::LiveConnectConfig],
   explicit_plugins : Map[String, Bool],
 ) -> (Array[(String, String, String, Bool)], Array[PluginConnectTarget]) {
@@ -98,10 +98,9 @@ fn plan_plugin_connects(
   let explicit_targets : Array[PluginConnectTarget] = []
   let runnable : Map[String, (String, Bool)] = Map::new()
   for f in plugins {
-    let (id, sha, signals, requires_explicit) = f
-    runnable.set(id, (sha, signals))
-    if signals || (!requires_explicit && !explicit_plugins.contains(ws + "\n" + id) && !host_upkeep::plugin_has_explicit_instance(data, ws, id)) {
-      found.push((ws, id, sha, signals))
+    runnable.set(f.id, (f.run_sha, f.signals_alone))
+    if f.signals_alone || (!f.requires_explicit && !explicit_plugins.contains(ws + "\n" + f.id) && !host_upkeep::plugin_has_explicit_instance(data, ws, f.id)) {
+      found.push((ws, f.id, f.run_sha, f.signals_alone))
     }
   }
   for c in cfg_connects {

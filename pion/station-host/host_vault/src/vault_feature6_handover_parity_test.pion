@@ -370,7 +370,7 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
 
   let before = f6_actor(db_path)
   let mk_lease = fn(sess : String, once : Bool) -> Lease {
-    Lease::{
+    Lease::{ droppass: None,
       vault: "v", item: "i", cross_ws: "", cross_owner: "", scope_name: if once { "once" } else { "chat" },
       session: sess, mode: "env", hosts: empty_imm_strings(), signer: "alice", device: dev_a, sign_key: key_a,
       filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
@@ -825,7 +825,7 @@ test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preser
   // 1) Top-level list_locked (secret_list) sees r_once via by_session index (even with 50 other sessions in actor.held)
   for i in 0..<50 {
     let ok_key = held_key("w", "other-" + i.to_string())
-    let other_lease = Lease::{
+    let other_lease = Lease::{ droppass: None,
       vault: vault_id, item: item_id, cross_ws: "", cross_owner: "", scope_name: "hour",
       session: "other-sess-" + i.to_string(), mode: "env", hosts: empty_imm_strings(),
       signer: "alice", device: dev_a, sign_key: key_a, filename: "", secret: "x", username: "",

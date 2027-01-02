@@ -142,6 +142,44 @@ fn ClientCore::intersect_target_constraint(
 /// - Else => single-station mode (not a pool), `Stations([""])`.
 /// When `online_override` is absent, checks lightweight station flags without calling `choose_online`
 /// (avoiding eager `preload_station_rows` / `station_fit` batch reads for single-station pickers).
+/// IDs of workspace stations declared `mode == "tasks"` in the workspace roster
+/// (`present/station_page.pion` omits `mode` on `choose_online` rows).
+fn ClientCore::choose_tasks_station_ids(self : ClientCore, scope_ws : String) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for ws_row in self.choose_ws_stations(scope_ws) {
+    if cj_string(ws_row, "mode") == Some("tasks") {
+      match cj_string(ws_row, "id") {
+        Some(id) if id.length() > 0 => out.set(id, true)
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+fn choose_row_is_tasks(s : base_codec::Json, tasks_ids : Map[String, Bool]) -> Bool {
+  if cj_string(s, "mode") == Some("tasks") { return true }
+  let sid = match cj_string(s, "id") {
+    Some(id) if id.length() > 0 => id
+    _ => match cj_string(s, "station") {
+      Some(addr) => present::choose_station_id(addr)
+      None => ""
+    }
+  }
+  sid.length() > 0 && tasks_ids.contains(sid)
+}
+
+/// Filter `online` to non-task stations using the workspace roster (`mode == "tasks"`).
+/// Shared across default selection, automatic pool, and `new_chat_stamp_of`.
+fn ClientCore::choose_chat_online(self : ClientCore, scope_ws : String, online : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let tasks_ids = self.choose_tasks_station_ids(scope_ws)
+  let out : Array[base_codec::Json] = []
+  for s in online {
+    if !choose_row_is_tasks(s, tasks_ids) { out.push(s) }
+  }
+  out
+}
+
 fn ClientCore::choose_unset_default_target(
   self : ClientCore,
   scope_ws : String,
@@ -149,12 +187,13 @@ fn ClientCore::choose_unset_default_target(
 ) -> present::StationTarget {
   match online_override {
     Some(Some(online)) => {
-      for s in online {
-        if cj_string(s, "mode") != Some("tasks") && present::station_labels_match_row(present::whitelist_labels(), s) {
+      let chat_online = self.choose_chat_online(scope_ws, online)
+      for s in chat_online {
+        if present::station_labels_match_row(present::whitelist_labels(), s) {
           return present::StationTarget::Labels(present::whitelist_labels())
         }
       }
-      for s in online {
+      for s in chat_online {
         if choose_chat_station(s) && self.choose_enforcing(s) {
           return present::StationTarget::All
         }
@@ -169,6 +208,8 @@ fn ClientCore::choose_unset_default_target(
       let mut any_auto = false
       let mut any_enforcing = false
       let mut has_puts = self.puts.shown.length() > 0
+      let memo = self.overview_cache.station_rows
+      let accounted_ok = workspace_db_trusted(self.db) && memo.accounted.length() > 0 && self.rows_tables() == memo.accounted
       for s in self.choose_ws_stations(scope_ws) {
         if cj_string(s, "mode") == Some("tasks") { continue }
         guard cj_string(s, "id") is Some(id) else { continue }
@@ -181,15 +222,28 @@ fn ClientCore::choose_unset_default_target(
           }
         }
         if !online || !self.can_read_station(addr) { continue }
-        let cached_row_wl = match self.overview_cache.station_rows.choose_row_parts.get(addr) {
-          Some((_, Some(ov))) => present::share_selector_matches(
+        let row_ver = self.overview_cache.row_versions.get(addr).unwrap_or(0L)
+        let cached_ov = if accounted_ok {
+          match memo.choose_row_parts.get(addr) {
+            Some((v, Some(ov))) if v == row_ver => Some(ov)
+            _ => None
+          }
+        } else {
+          None
+        }
+        let cached_row_auto = match cached_ov {
+          Some(ov) => present::cj_true(present::cj_at(ov, "autoChats"), "enabled")
+          None => false
+        }
+        let cached_row_wl = match cached_ov {
+          Some(ov) => present::share_selector_matches(
             base_codec::json_obj([("matchLabels", views::station_labels_to_json(present::whitelist_labels()))]),
             present::station_labels_of(ov),
             "",
           )
-          _ => false
+          None => false
         }
-        if present::cj_true(s, "acceptAutoChats") || cached_row_wl || present::station_labels_match_row(present::whitelist_labels(), s) {
+        if present::cj_true(s, "acceptAutoChats") || cached_row_auto || cached_row_wl || present::station_labels_match_row(present::whitelist_labels(), s) {
           any_auto = true
         }
         if has_puts {
@@ -200,9 +254,11 @@ fn ClientCore::choose_unset_default_target(
             Err(_) => ()
           }
         }
+        if any_auto { break }
         if self.can_read_station_key(addr, "chats:" + addr) {
-          if !any_auto && (store::station_accepts_auto(self.db, addr) || store::station_has_whitelist_label(self.db, addr)) {
+          if store::station_accepts_auto(self.db, addr) || store::station_has_whitelist_label(self.db, addr) {
             any_auto = true
+            break
           }
           if !any_enforcing && store::station_scheduling_enforced(self.db, addr) {
             any_enforcing = true
@@ -355,21 +411,22 @@ fn ClientCore::choose_target_pool(
   page : Option[String] = None,
 ) -> (Array[base_codec::Json], Bool) {
   let _ = (scope_ws, page)
+  let chat_online = self.choose_chat_online(scope_ws, online)
   match target {
     present::StationTarget::All => {
-      let enforced = self.choose_auto_pool(online, [], page=page)
+      let enforced = self.choose_auto_pool(chat_online, [], page=page)
       if enforced.length() > 0 {
         return (enforced, true)
       }
       let pool : Array[base_codec::Json] = []
-      for s in online {
+      for s in chat_online {
         if choose_chat_station(s) { pool.push(s) }
       }
       (pool, true)
     }
     present::StationTarget::Labels(ls) => {
       let pool : Array[base_codec::Json] = []
-      for s in online {
+      for s in chat_online {
         if choose_chat_station(s) && present::station_labels_match_row(ls, s) {
           pool.push(s)
         }
@@ -379,7 +436,7 @@ fn ClientCore::choose_target_pool(
     present::StationTarget::Stations(ids) if ids.length() == 0 => ([], true)
     present::StationTarget::Stations(ids) if ids.length() >= 2 => {
       let pool : Array[base_codec::Json] = []
-      for s in online {
+      for s in chat_online {
         if !choose_chat_station(s) { continue }
         let sid = present::choose_station_id(row_text(s, "id"))
         let sst = present::choose_station_id(row_text(s, "station"))
@@ -604,7 +661,7 @@ fn ClientCore::choose_target_preset_pool(self : ClientCore, ws : String, form : 
   if form == "preset-all" {
     guard self.choose_online(ws) is Ok((up, _)) else { return None }
     let pool : Array[base_codec::Json] = []
-    for row in up {
+    for row in self.choose_chat_online(ws, up) {
       if choose_chat_station(row) { pool.push(row) }
     }
     return Some(pool)
@@ -613,7 +670,7 @@ fn ClientCore::choose_target_preset_pool(self : ClientCore, ws : String, form : 
     guard present::preset_labels_form_parse(form) is Some(ls) else { return Some([]) }
     guard self.choose_online(ws) is Ok((up, _)) else { return None }
     let pool : Array[base_codec::Json] = []
-    for row in up {
+    for row in self.choose_chat_online(ws, up) {
       if choose_chat_station(row) && present::station_labels_match_row(ls, row) {
         pool.push(row)
       }

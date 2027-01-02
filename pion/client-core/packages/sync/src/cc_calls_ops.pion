@@ -537,6 +537,67 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
   }
 }
 
+fn plugin_secret_values_from_json(body : Option[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  let collect = fn(obj : Option[base_codec::Json]) {
+    match obj {
+      Some(base_codec::Json::Obj(fs)) => {
+        for kv in fs {
+          match kv.1 {
+            base_codec::Json::Str(s) if s != "" => out.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  match body {
+    Some(b) => {
+      collect(base_codec::json_get(b, "secrets"))
+      match base_codec::json_get(b, "plugin") {
+        Some(p) => collect(base_codec::json_get(p, "secrets"))
+        None => ()
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+fn plugin_cred_scrub_error(lang : String, op : String, body : Option[base_codec::Json], err : protocol::CoreError) -> protocol::CoreError {
+  if op != "connect.put" && op != "connect.pluginVerify" {
+    return err
+  }
+  let secrets = plugin_secret_values_from_json(body)
+  let fallback = i18n::tr(lang, "web-pages.connect.plugin.verifyFailed")
+  protocol::CoreError::{ ..err, message: present::fm_plugin_scrub_secrets(secrets, err.message, fallback) }
+}
+
+fn scrub_plugin_verify_json(secrets : Array[String], value : base_codec::Json, fallback : String) -> base_codec::Json {
+  match value {
+    base_codec::Json::Obj(_) => {
+      let mut v = value
+      match base_codec::json_get(value, "detail") {
+        Some(base_codec::Json::Str(s)) => {
+          let safe = present::fm_plugin_scrub_secrets(secrets, s, fallback)
+          if safe != s { v = j_set_field(v, "detail", base_codec::json_str(safe)) }
+        }
+        _ => ()
+      }
+      match base_codec::json_get(value, "error") {
+        Some(base_codec::Json::Str(s)) => {
+          let safe = present::fm_plugin_scrub_secrets(secrets, s, fallback)
+          if safe != s { v = j_set_field(v, "error", base_codec::json_str(safe)) }
+        }
+        _ => ()
+      }
+      v
+    }
+    _ => value
+  }
+}
+
 /// Answer a station read (`GET`) with one request over the station's mounted transport (`sync.ts` `perform`:
 /// its fallback on `404`), never through the outbox. Refused while the workspace's permissions are being
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
@@ -551,6 +612,8 @@ fn ClientCore::call_station_read(
   signin_id~ : Option[String] = None,
   follow~ : Option[base_codec::Json] = None,
 ) -> Option[protocol::CoreEvent] {
+  let is_plugin_cred_op = call_name == "connect.pluginVerify" || call_name == "connect.put"
+  let plugin_secrets = if is_plugin_cred_op { plugin_secret_values_from_json(req.body) } else { [] }
   let is_write = req.method != "GET"
   if is_write {
     match self.write_refused(st) {
@@ -707,6 +770,24 @@ fn ClientCore::call_station_read(
     if signin_id is Some(ask) && ev is protocol::CoreEvent::Ok(_, _, _) { self.ask_answered(st, "signin:" + ask) }
     if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
       self.archive_changed(canon)
+    }
+    let ev = if is_plugin_cred_op {
+      match ev {
+        protocol::CoreEvent::Err(eid, e) =>
+        protocol::CoreEvent::Err(eid, plugin_cred_scrub_error(lang, call_name, req.body, e))
+        protocol::CoreEvent::CodedErr(eid, e, c, t) =>
+        protocol::CoreEvent::CodedErr(eid, plugin_cred_scrub_error(lang, call_name, req.body, e), c, t)
+        protocol::CoreEvent::Ok(oid, value, t) =>
+        if call_name == "connect.pluginVerify" && base_codec::json_get(value, "ok") is Some(base_codec::Json::Bool(false)) {
+          let fallback = i18n::tr(lang, "web-pages.connect.plugin.verifyFailed")
+          protocol::CoreEvent::Ok(oid, scrub_plugin_verify_json(plugin_secrets, value, fallback), t)
+        } else {
+          ev
+        }
+        _ => ev
+      }
+    } else {
+      ev
     }
     self.reply_later(ev)
     // (a file of the memory written, a skill made or deleted, or refused for a version that moved on: the memory read

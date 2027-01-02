@@ -282,13 +282,6 @@ fn CarrySubagentsJob::refuse(self : CarrySubagentsJob) -> Unit {
   }
 }
 
-fn session_runtime_id_now(db : sql_db::Db, key : String) -> String {
-  match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "runtime_session_id")
-    _ => ""
-  }
-}
-
 fn afresh_profile_homes(w : Option[World], data : String, next_prof : String) -> (String, Array[String]) {
   let mut to_home = ""
   let homes : Array[String] = []

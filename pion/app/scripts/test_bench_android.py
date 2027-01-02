@@ -166,6 +166,14 @@ class BenchAndroidTest(unittest.TestCase):
         self.assertEqual(s1["moved_laid_source"], "logcat HANG")
         self.assertEqual(s1["surface_part_count"], 2)
         self.assertAlmostEqual(s1["surface_part_max_ms"], 6.12, places=2)
+        s2 = data["scenarios"][1]
+        self.assertEqual(s2["name"], "S2_android_chat_scroll")
+        self.assertIn("enter", s2)
+        self.assertIn("p95_ms", s2["enter"])
+        self.assertEqual(s2["enter"]["hang_count"], 1)
+        self.assertEqual(s2["enter"]["surface_part_count"], 2)
+        self.assertNotIn("chat_open_events", s2["enter"])
+        self.assertNotIn("interaction_events", s2["enter"])
 
         with open(self.log_file, "r", encoding="utf-8") as f:
             adb_log = f.read()
@@ -174,12 +182,14 @@ class BenchAndroidTest(unittest.TestCase):
         self.assertNotIn("input -d 0", adb_log)
         self.assertIn("input -d 7 swipe", adb_log)
 
-        # Test --compare diff output against a baseline
+        # Test --compare diff output against a baseline (reset mock gfx counter so both runs align per scenario)
         base_json = os.path.join(self.tmp.name, "base.json")
         base_data = json.loads(json.dumps(data))
         base_data["scenarios"][0]["p95_ms"] = 10.00
         with open(base_json, "w", encoding="utf-8") as f:
             json.dump(base_data, f)
+        if os.path.exists(self.gfx_counter):
+            os.remove(self.gfx_counter)
         res2 = subprocess.run(
             ["bash", SCRIPT, "--display", "7", "--no-install", "--compare", base_json],
             env=self.env, capture_output=True, text=True, check=True,

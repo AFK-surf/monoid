@@ -109,7 +109,7 @@ pub enum Request {
   CrossStationHandoffDone(CrossStationHandoffOutcome)
   NativeChatHandoffStage(Int64, String, HandoffStage)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
-  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
+  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64, String)
   CancelHandoff(String)
   CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String, Bool)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
@@ -172,6 +172,8 @@ pub enum Request {
   Answer(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
+  ModelDowngraded(String,String,String,String)
+  ModelRecovered(String,String,String,String)
   // A turn's model said or did something of its own: what goes on with it is not given its message again.
   Worked(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).

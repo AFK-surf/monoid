@@ -101,6 +101,8 @@ pub fn ClientCore::set_db_account_sub(
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  // Cancel any pending device voice open and stop any active call while `db_account_sub` still names the outgoing account.
+  self.voice_invalidate_all()
   // (what is held of system items handled, taken out or answering is this account's alone)
   self.inbox_memo_reset_account()
   self.inbox_wake_gen += 1L

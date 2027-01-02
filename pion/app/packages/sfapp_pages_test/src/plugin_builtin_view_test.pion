@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sfapp"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
 import "signals"
@@ -128,4 +129,520 @@ test "plugins built in with a page: signed out in one window that closes at once
   (waits[0])()
   t.run_for(ui::move_most_ms)
   pbv_must(words(second).contains("登录 GitHub"), "the second says to sign in: " + words(second))
+}
+
+test "plugins built in: Team Views opens full-width chat_list with 3 modes, split pane, Esc, zero audit warnings" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+  let src = sffixture::fixture("settings-plugins")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:133@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("团队视图") is Some(_), "built-in row missing: " + pbv_said(t))
+  t.tap_text("团队视图")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(sfbase::app.nav.top() == sfbase::Page::Place("plugin:builtin/monoid.team-views/team_board"), "opened full-width place: " + pbv_said(t))
+  pbv_must(t.find("状态") is Some(_) && t.find("成员") is Some(_) && t.find("话题") is Some(_) && t.find("活跃") is Some(_) && t.find("全部") is Some(_) && t.query(.Button, label="列表") is Some(_) && t.query(.Button, label="时间线") is Some(_) && t.find("待处理 2") is Some(_) && t.find("#release 2 人并行") is Some(_), "default board grouped by state with top bar group/focus/mode icons + cross-group alert: " + pbv_said(t))
+  pbv_must(t.find("周历") is Option::None && t.find("显示") is Some(_) && t.find("筛选") is Some(_) && t.find("搜索") is Some(_), "top bar has search/filter/display and no calendar")
+  pbv_must(t.find("monoid.team-views") is Option::None && t.find("切回原生列表") is Option::None, "no dirty built-in chrome: " + pbv_said(t))
+  pbv_must(t.audit() == [], "board audit: " + t.audit().join(" ; "))
+
+  // Display popover avoids duplicating top-bar controls (no 布局 / 焦点), keeps 排序 / 站点 / switches
+  t.tap_text("显示")
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("显示空组") is Some(_) && t.find("显示摘要") is Some(_) && t.find("最近活跃") is Some(_) && t.find("最久未动") is Some(_) && t.find("站点") is Some(_) && t.find("布局") is Option::None && t.find("焦点") is Option::None, "display popover opened without duplicated bar controls: " + pbv_said(t))
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+
+  // Switch grouping to 成员 directly in top bar (1 click)
+  t.tap_text("成员")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("Lin") is Some(_) && t.find("Kai") is Some(_), "person board columns: " + pbv_said(t))
+  pbv_must(t.audit() == [], "person board audit: " + t.audit().join(" ; "))
+
+  // Switch to List view
+  pbv_press(t, "列表")
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("整理发布清单") is Some(_), "list view shows real chat title: " + pbv_said(t))
+  pbv_must(t.audit() == [], "list audit: " + t.audit().join(" ; "))
+
+  // Switch to Timeline (gantt)
+  pbv_press(t, "时间线")
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("整理发布清单") is Some(_) && t.find("今天") is Some(_), "gantt timeline shows real chat title + today nav: " + pbv_said(t))
+  pbv_must(t.audit() == [], "gantt audit: " + t.audit().join(" ; "))
+
+  // Click a chat row in timeline -> opens right split pane; Esc closes it
+  pbv_must(t.find("首页的列表改成按天分组") is Some(_), "c2 visible in timeline: " + pbv_said(t))
+  t.tap_text("首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("好的，我来处理。") is Some(_), "split pane opened: " + pbv_said(t))
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("好的，我来处理。") is Option::None, "Escape closed split pane")
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: Team Views rail entry shows with zero stations/plugins and obeys feature/platform gates" {
+  // No station plugins, no online stations at all: rail still exposes built-in Team Views when plugins_on is true
+  let base = sffixture::fixture("settings-plugins")
+  let no_st : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "stations" { return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([]))]))), error: Option::None, version: 1 } }
+    if name == "plugins" { return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::Array([]))]))), error: Option::None, version: 1 } }
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, no_st) }, tree=sfapp::app_tree(no_st), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:185@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", no_st)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let place = "plugin:builtin/monoid.team-views/team_board"
+  let items = sfdesk::rail_items(no_st, "ws1")
+  pbv_must(items.contains(place), "built-in Team Views in rail without stations: " + items.join(","))
+  pbv_must(sfbase::plugin_place_icon(no_st, "ws1", place) == "users", "icon is users")
+  sfbase::go_place(place)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("#release 2 人并行") is Some(_) && t.find("待处理") is Some(_) && t.query(.Button, label="时间线") is Some(_), "opened directly from rail with no station: " + pbv_said(t))
+
+  // Off when workspace plugins feature is disabled
+  (no_st.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
+  t.draw()
+  pbv_must(!sfdesk::rail_items(no_st, "ws1").contains(place), "hidden when workspace plugins feature is off")
+  (no_st.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::True)])))])), fn(_) { () })
+  t.draw()
+
+  // Off on browser platform (4)
+  let web = pbv_app("settings-plugins", no_st, 4)
+  pbv_must(!sfdesk::rail_items(no_st, "ws1").contains(place), "hidden in browser platform")
+  ignore(web)
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: Team Views preserves query filters across leaving to chats and returning, clears on workspace switch" {
+  let base = sffixture::fixture("settings-plugins")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:220@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", base)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let place = "plugin:builtin/monoid.team-views/team_board"
+  sfbase::go_place(place)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let v = sfbase::plugin_view_of("ws1", "builtin", "monoid.team-views", "team_board", explicit=true)
+  let q_text = fn() -> String {
+    let (_, p) = sfbase::plugin_chat_list_data_asked(v, max_bytes=16384)
+    codec::Json::Object(p).stringify()
+  }
+
+  // 1) Archived (open Filter popover first)
+  t.tap_text("筛选")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("仅已归档")
+  t.run_for(ui::move_most_ms)
+  let q_arch = q_text()
+  pbv_must(q_arch.contains("\"scope\":\"archived\""), "archived query active: " + q_arch)
+  sfbase::go_place("chats")
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place(place)
+  t.run_for(ui::move_most_ms)
+  pbv_must(q_text().contains("\"scope\":\"archived\""), "archived query preserved: " + q_text())
+
+  // 2) Unread (reopen Filter popover)
+  t.tap_text("筛选")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("仅未读")
+  t.run_for(ui::move_most_ms)
+  let q_un = q_text()
+  pbv_must(q_un.contains("\"unread\":true"), "unread query active: " + q_un)
+  sfbase::go_place("chats")
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place(place)
+  t.run_for(ui::move_most_ms)
+  pbv_must(q_text().contains("\"unread\":true"), "unread query preserved: " + q_text())
+
+  // Stopping / clearing resets data_query
+  sfbase::plugin_view_stop(v, "disabled")
+  let q_cleared = q_text()
+  pbv_must(!q_cleared.contains("\"unread\":true") && !q_cleared.contains("\"scope\":\"archived\""), "stop clears data_query: " + q_cleared)
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: Team Views compact 390x844 passes audit across board and gantt and supports local_next pagination" {
+  let base = sffixture::fixture("settings-plugins")
+  let chats41 : Array[codec::Json] = []
+  let hr_base = 1798416000000.0
+  for i in 0..<41 {
+    chats41.push(settings::obj([
+      ("k", settings::str("ws1/st1/p" + i.to_string())),
+      ("s", codec::Json::Number(0.0, Option::None)),
+      ("st", settings::str("working")),
+      ("p", codec::Json::Array([codec::Json::Number(0.0, Option::None)])),
+      ("t", codec::Json::Array([codec::Json::Number(0.0, Option::None)])),
+      ("ca", codec::Json::Number(hr_base + i.to_double() * 1000.0, Option::None)),
+      ("at", codec::Json::Number(hr_base + 86400000.0 + i.to_double() * 1000.0, Option::None)),
+      ("u", codec::Json::False),
+      ("m", codec::Json::True),
+      ("pin", codec::Json::False),
+    ]))
+  }
+  let host_rows : Array[codec::Json] = []
+  for i in 0..<41 {
+    let k = "p" + i.to_string()
+    host_rows.push(settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("stationName", settings::str("Willow")),
+      ("id", settings::str(k)),
+      ("session", settings::str(k)),
+      ("title", settings::str("Chat " + i.to_string())),
+      ("agents", codec::Json::Array([])),
+      ("state", settings::str("working")),
+      ("stateLead", settings::str("")),
+      ("tone", settings::str("accent")),
+      ("unread", codec::Json::False),
+      ("pinned", codec::Json::False),
+      ("archived", codec::Json::False),
+      ("tags", codec::Json::Array([settings::str("release")])),
+      ("peopleText", settings::str("Lin")),
+      ("people", codec::Json::Array([settings::obj([("id", settings::str("u1")), ("shown", settings::obj([("name", settings::str("Lin")), ("mine", codec::Json::True)]))])])),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+    ]))
+  }
+  let src41 : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      let data = settings::obj([
+        ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+        ("people", codec::Json::Array([settings::obj([("id", settings::str("u1")), ("name", settings::str("Lin"))])])),
+        ("tags", codec::Json::Array([settings::str("release")])),
+        ("folders", codec::Json::Array([])),
+        ("chats", codec::Json::Array(chats41)),
+        ("hostRows", codec::Json::Array(host_rows)),
+        ("page", settings::obj([("total", codec::Json::Number(41.0, Option::None)), ("truncated", codec::Json::False)])),
+        ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+      ])
+      return sfbase::Topic::{ value: Some(data), error: Option::None, version: 1 }
+    }
+    (base.topic_read)(name, params)
+  } }
+
+  // 1) Original 6-chat fixture at 390x844 across board and gantt: zero contrast/audit warnings
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:280@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", base)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.audit() == [], "390x844 board audit: " + t.audit().join(" ; "))
+  pbv_press(t, "显示")
+  t.tap_text("时间线")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.audit() == [], "390x844 gantt audit: " + t.audit().join(" ; "))
+  sfbase::plugin_views_clear()
+
+  // 2) Real host click test: 41 chats at 390x844 -> clicking 下一页 triggers local_next ui_patch and immediately redraws chat 41
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t41 = ui::Tester::new(fn(c) { sfapp::view(c, src41) }, tree=sfapp::app_tree(src41), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:345@stillfail")
+  t41.draw()
+  sfapp::open_fixture_over("settings-plugins", src41)
+  t41.draw()
+  t41.run_for(ui::move_most_ms)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t41.draw()
+  t41.run_for(ui::move_most_ms)
+  t41.run_for(ui::move_most_ms)
+  pbv_must(t41.find("本页 40/41") is Some(_) && t41.find("下一页") is Some(_), "41-chat slice 1 rendered: " + pbv_said(t41))
+  pbv_must(t41.find("Chat 40") is Some(_) && t41.find("Chat 0") is Option::None, "newest Chat 40 on slice 1, oldest Chat 0 deferred to slice 2")
+  pbv_must(t41.audit() == [], "41-chat slice 1 audit: " + t41.audit().join(" ; "))
+  t41.tap_text("下一页")
+  t41.run_for(ui::move_most_ms)
+  t41.run_for(ui::move_most_ms)
+  pbv_must(t41.find("本页 1/41") is Some(_) && t41.find("Chat 0") is Some(_) && t41.find("回到首页") is Some(_), "local_next immediately showed oldest Chat 0 on real host: " + pbv_said(t41))
+  pbv_must(t41.audit() == [], "41-chat slice 2 audit: " + t41.audit().join(" ; "))
+  t41.tap_text("回到首页")
+  t41.run_for(ui::move_most_ms)
+  t41.run_for(ui::move_most_ms)
+  pbv_must(t41.find("本页 40/41") is Some(_) && t41.find("Chat 40") is Some(_), "page_first returned to slice 1 on real host: " + pbv_said(t41))
+  sfbase::plugin_views_clear()
+
+  // P1 #2: on desktop 1280x844 slice 2 (Chat 0), switching groupBy via Display keeps cursor & 回到首页 button
+  sfapp::new_run()
+  let t41w = ui::Tester::new(fn(c) { sfapp::view(c, src41) }, tree=sfapp::app_tree(src41), w=1280.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:386@stillfail")
+  t41w.draw()
+  sfapp::open_fixture_over("settings-plugins", src41)
+  t41w.draw()
+  t41w.run_for(ui::move_most_ms)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t41w.draw()
+  t41w.run_for(ui::move_most_ms)
+  t41w.run_for(ui::move_most_ms)
+  t41w.tap_text("下一页")
+  t41w.run_for(ui::move_most_ms)
+  t41w.run_for(ui::move_most_ms)
+  pbv_must(t41w.find("Chat 0") is Some(_) && t41w.find("回到首页") is Some(_), "on slice 2 before groupBy switch")
+  t41w.tap_text("显示")
+  t41w.run_for(ui::move_most_ms)
+  t41w.tap_text("成员")
+  t41w.run_for(ui::move_most_ms)
+  t41w.run_for(ui::move_most_ms)
+  t41w.key(ui::key_escape)
+  t41w.run_for(ui::move_most_ms)
+  pbv_must(t41w.find("Chat 0") is Some(_) && t41w.find("回到首页") is Some(_), "groupBy switch on last page preserves slice & 回到首页: " + pbv_said(t41w))
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: Team Views passes audit across same-instance 390x844 -> 1280x844 -> 390x844 resize" {
+  let base = sffixture::fixture("settings-plugins")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  // Use desktop pointer platform=0 so resizing to 1280x844 does not trip pre-existing sfdesk/rail_node 38pt touch-target rules
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:405@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", base)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  for pair in [("390x844-1", 390.0, 844.0), ("1280x844", 1280.0, 844.0), ("390x844-2", 390.0, 844.0)] {
+    t.resize(pair.1, pair.2)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    if pair.1 < 500.0 {
+      pbv_press(t, "显示")
+      t.tap_text("看板")
+      t.run_for(ui::move_most_ms)
+      t.key(ui::key_escape)
+    } else {
+      pbv_press(t, "看板")
+    }
+    t.run_for(ui::move_most_ms)
+    pbv_must(t.find("2 人并行") is Some(_), pair.0 + " board rendered parallel alert: " + pbv_said(t))
+    pbv_must(t.audit() == [], pair.0 + " board audit: " + t.audit().join(" ; "))
+    if pair.1 < 500.0 {
+      pbv_press(t, "显示")
+      t.tap_text("列表")
+      t.run_for(ui::move_most_ms)
+      t.key(ui::key_escape)
+    } else {
+      pbv_press(t, "列表")
+    }
+    t.run_for(ui::move_most_ms)
+    pbv_must(t.audit() == [], pair.0 + " list audit: " + t.audit().join(" ; "))
+    if pair.1 < 500.0 {
+      pbv_press(t, "显示")
+      t.tap_text("时间线")
+      t.run_for(ui::move_most_ms)
+      t.key(ui::key_escape)
+    } else {
+      pbv_press(t, "时间线")
+    }
+    t.run_for(ui::move_most_ms)
+    pbv_must(t.audit() == [], pair.0 + " gantt audit: " + t.audit().join(" ; "))
+  }
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: Team Views v4 context menu (pin/tags/archive), parallel chip + host search, and J/K/Enter/Esc/C keyboard nav" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  let base = sffixture::fixture("plugin-view-team-views")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+
+  // 1) Parallel alert pill opens chip bar with [并行: #release ×]; Clear restores all
+  t.tap_text("2 人并行")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("并行: #release") is Some(_) && t.find("清除") is Some(_), "parallel chip visible: " + pbv_said(t))
+  pbv_must(t.audit() == [], "chip bar audit: " + t.audit().join(" ; "))
+  t.tap_text("清除")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("并行: #release") is Option::None, "clear removed parallel chip")
+
+  // 1b) Focus triage: 待处理 shows 全部待处理 / 等我 / 等他人 sorted oldest-first (42m before 12m); switching back to 活跃 restores all
+  t.tap_text("待处理 2")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("全部待处理 2") is Some(_) && t.find("等我 1") is Some(_) && t.find("等他人 1") is Some(_) && t.find("整理发布清单") is Option::None, "first waiting filter active: " + pbv_said(t))
+  match (t.find("首页的列表改成按天分组"), t.find("夜里的构建又失败了")) {
+    (Some((_, y_old)), Some((_, y_new))) => pbv_must(y_old < y_new, "oldest waiting (42m) sorts above newer (12m)")
+    _ => panic("expected both waiting cards")
+  }
+  t.tap_text("活跃")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("整理发布清单") is Some(_), "active restored active chats")
+  t.tap_text("待处理 2")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("全部待处理 2") is Some(_) && t.find("整理发布清单") is Option::None, "second waiting filter active after return: " + pbv_said(t))
+  t.tap_text("活跃")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+
+  // 2) Host-side search filters by title with zero chats.title capability
+  t.tap_text("搜索")
+  t.run_for(ui::move_most_ms)
+  t.type_text("发布清单")
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("整理发布清单") is Some(_) && t.find("首页的列表改成按天分组") is Option::None, "host search filtered cards: " + pbv_said(t))
+  // The field stands in the bar where its button was: its one key clears what is typed, then closes it.
+  pbv_must(!collections::arr_iter(t.words()).any(fn(w) { w.0 == "搜索" }), "the button gives its place to the field: " + pbv_said(t))
+  pbv_press(t, "清除搜索")
+  pbv_press(t, "关闭")
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("首页的列表改成按天分组") is Some(_), "closing search restored cards")
+
+  // 3) Right-click context menu: Pin + Archive write back live through fixture
+  let (cx, cy) = match t.find("首页的列表改成按天分组") {
+    Some(p) => p
+    Option::None => panic("target card missing")
+  }
+  t.right_click(cx, cy)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("打开对话") is Some(_) && t.find("置顶") is Some(_) && t.find("归档") is Some(_) && t.find("取消归档") is Option::None, "context menu items shown: " + pbv_said(t))
+  pbv_must(t.audit() == [], "menu audit: " + t.audit().join(" ; "))
+  t.tap_text("置顶")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let (cx2, cy2) = match t.find("首页的列表改成按天分组") {
+    Some(p) => p
+    Option::None => panic("target card missing after pin")
+  }
+  t.right_click(cx2, cy2)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("取消置顶") is Some(_), "pin persisted to fixture -> shows 取消置顶: " + pbv_said(t))
+  t.tap_text("归档")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  pbv_must(t.find("首页的列表改成按天分组") is Option::None, "archive removed card from default view")
+
+  // 4) Keyboard nav: J -> J -> K -> Enter (opens exact 1st visible card in split pane) -> Esc (closes split) -> Esc (clears focus) -> C (NewChat)
+  let v = sfbase::plugin_view_of("ws1", "builtin", "monoid.team-views", "team_board", explicit=true)
+  let expected_enter = if v.store.chat_ui.kb_order.length() >= 1 { v.store.chat_ui.kb_order[0] } else { "" }
+  t.key(ui::key_of_char('j'))
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('j'))
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('k'))
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  pbv_must(expected_enter != "" && v.selected_chat.untracked() == expected_enter, "Enter opened exact focused chat " + expected_enter + ", got " + v.selected_chat.untracked())
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  pbv_must(v.selected_chat.untracked() == "", "Esc closed split pane")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  // P1 #9: stop clears kb_close_split, popovers, col_rects, search_text, menu_open, open_popover, collapsed_groups
+  v.store.chat_ui.search_text.set("keep")
+  v.store.chat_ui.collapsed_groups.set("list:g", true)
+  sfbase::plugin_view_stop(v, "disabled")
+  pbv_must(
+    v.store.chat_ui.kb_close_split is Option::None &&
+    v.store.chat_ui.popovers.length() == 0 &&
+    v.store.chat_ui.col_rects.length() == 0 &&
+    v.store.chat_ui.search_text.untracked() == "" &&
+    !v.store.chat_ui.menu_open.untracked() &&
+    v.store.chat_ui.open_popover.untracked() == "" &&
+    v.store.chat_ui.collapsed_groups.length() == 0,
+    "plugin_view_stop cleared all chat_ui transient state",
+  )
+  sfbase::plugin_views_clear()
+
+  // Fresh reopen verifies C opens NewChat
+  sfapp::new_run()
+  let t_c = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion@stillfail")
+  t_c.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t_c.draw()
+  t_c.run_for(ui::move_most_ms)
+  t_c.run_for(ui::move_most_ms)
+  t_c.key(ui::key_of_char('c'))
+  t_c.run_for(ui::move_most_ms)
+  pbv_must(sfbase::app.nav.top() == sfbase::Page::NewChat, "C opened NewChat page")
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}
+
+/// Presses the button named `label`.
+fn pbv_press(t : ui::Tester, label : String) -> Unit {
+  match t.query(.Button, label=label) {
+    Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+    Option::None => panic("plugin_builtin_view_test: button missing: " + label)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+test "plugins built in: Team Views search opens in the bar's own line, and the layouts are offered once" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  let base = sffixture::fixture("plugin-view-team-views")
+  for c in [(1280.0, 0), (390.0, 2), (320.0, 2)] {
+    let (w, platform) = c
+    let at = " at \{w}"
+    sfapp::new_run()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=w, h=860.0, platform=platform, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("plugin-view-team-views", base)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let y_of = fn(said : String) -> Double {
+      match t.find(said) {
+        Some((_, y)) => y
+        Option::None => panic("not shown: " + said + at + ": " + pbv_said(t))
+      }
+    }
+    let before = y_of("夜里的构建又失败了")
+    let tool_y = match t.query(.Button, label="搜索") { Some(n) => n.rect.1, Option::None => panic("no search" + at) }
+    pbv_press(t, "搜索")
+    pbv_must(t.query(.Button, label="搜索") is Option::None, "the button gives its place to the field" + at)
+    pbv_must((y_of("夜里的构建又失败了") - before).abs() < 0.5, "nothing under the bar moves as the field opens" + at)
+    let field_y = match t.query(.Button, label="关闭") { Some(n) => n.rect.1 + n.rect.3 * 0.5, Option::None => panic("no way out of the field" + at) }
+    let side = if platform == 2 { 44.0 } else { 28.0 }
+    pbv_must((field_y - (tool_y + side * 0.5)).abs() < 1.0, "the field is on the button's line" + at + ": \{field_y}, \{tool_y}")
+    pbv_must(t.audit() == [], "the field's audit" + at + ": " + t.audit().join(" ; "))
+    pbv_press(t, "关闭")
+    pbv_must(t.query(.Button, label="搜索") is Some(_), "closed, the button is back" + at)
+    pbv_press(t, "显示")
+    let in_panel = collections::arr_iter(t.words()).any(fn(w) { w.0 == "布局" })
+    let in_bar = w >= 500.0
+    pbv_must(in_panel != in_bar, "the layouts in the bar or in its panel, never both" + at + ": " + pbv_said(t))
+    let focus_in_panel = collections::arr_iter(t.words()).any(fn(w) { w.0 == "焦点" })
+    let focus_in_bar = w >= 328.0
+    pbv_must(focus_in_panel != focus_in_bar, "the focus tabs in the bar or in its panel, never both" + at + ": " + pbv_said(t))
+    pbv_must(t.audit() == [], "the panel's audit" + at + ": " + t.audit().join(" ; "))
+  }
+  sfbase::plugin_views_clear()
+  sfbase::plugin_view_clock.v = prev_clock
 }

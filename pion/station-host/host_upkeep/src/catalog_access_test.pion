@@ -160,7 +160,7 @@ test "backup removal: manual cleanup checks the target again before it runs" (w 
   let rig = CaRig::new_disk()
   let db = rig.db
   let prior = cloud_delete_routes()
-  let wake : Channel[Bool] = Channel::new(4)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(4)
   CLOUD_BACK_WAKE.with_lock(fn(wakes) { wakes.push(wake) })
   let request = fn(ws : String) -> Result[Unit, (Int,String)] { request_compaction(rig.root,ws) }
   publish_delete_routes(Some(delete_routes(CA_ORIGIN, "w", [], cfg)))
@@ -400,7 +400,7 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   let previous = cloud_delete_routes()
   let routes = delete_routes(CA_ORIGIN,"ws",[],(archive.cfg.backup)())
   publish_delete_routes(Some(routes))
-  let wake : Channel[Bool] = Channel::new(4)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(4)
   CLOUD_BACK_WAKE.with_lock(fn(wakes) { wakes.push(wake) })
   let st = station_store::Store::{ db: db, path: rig.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
   debug_assert(st.delete_session("a", routes=Some(routes), now=now).unwrap_or(false), "deleted")

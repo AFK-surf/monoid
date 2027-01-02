@@ -593,10 +593,10 @@ test "file search spotlight hit_limit: more=true, complete=true, full cache hit,
   let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
     Ok(None)
   }
-  let noop_helper = FileSearchHelper::{
-    granted: fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
-  }
+  let noop_helper = file_search_helper_serial(
+    fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
+  )
   let run_e2e = fn(
     label : String, state : FileSearchState, use_parallel : Bool,
     spot_left : Bool, spot_cut : Bool, spot_to : Bool,
@@ -748,11 +748,11 @@ test "file search spotlight hit_limit: more=true, complete=true, full cache hit,
 
   // Serial file_search_run_spot_runner: helper_left=true and expired in_time() must set cut=true even when SpotOutcome has cut=false.
   let hl_ch : Channel[SpotAsk] = Channel::new(8)
-  let hl_helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] { tops },
-    search: fn(_t : String, _q : String, _m : Int, _p : Array[String], _ms : Int) -> Array[String] { [] },
-  }
-  let mut hl_res : (Array[String], Bool, Bool, Bool) = ([], false, false, false)
+  let hl_helper = file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] { tops },
+    fn(_t : String, _q : String, _m : Int, _p : Array[String], _ms : Int) -> Array[String] { [] },
+  )
+  let mut hl_res : (Array[String], Bool, Bool, Bool, SpotBranchStats) = ([], false, false, false, SpotBranchStats::empty())
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {

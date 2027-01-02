@@ -1,7 +1,8 @@
-import type { DirectoryDb } from "./db";
+import type { DirectorySql } from "./db";
 import type { OutboxKind, Row } from "./types";
 
-export type Target = { kind: OutboxKind; key: string; ids: number[] };
+/** A delivery's kind and key with its outbox ids; `K` the kinds the Directory keeps (this cloud's `OutboxKind`). */
+export type Target<K extends string = OutboxKind> = { kind: K; key: string; ids: number[] };
 
 const BIND_LIMIT = 100;
 const byId = (n: number) => n === 1 ? "id = ?" : `id IN (${Array(n).fill("?").join(",")})`;
@@ -10,14 +11,14 @@ const byId = (n: number) => n === 1 ? "id = ?" : `id IN (${Array(n).fill("?").jo
  * Only the ids are kept here. The outbox is durable, including the payload, retry count and deadline.
  * No persistent target index: it would cost another write on both insertion and deletion of every delivery.
  */
-export class DirectoryOutbox {
-  readonly #db: DirectoryDb;
-  readonly #targets = new Map<string, Target>();
+export class DirectoryOutbox<K extends string = OutboxKind> {
+  readonly #db: DirectorySql;
+  readonly #targets = new Map<string, Target<K>>();
   #through: number | undefined;
   #lastFlush: number | undefined;
-  #fresh = new Map<Target, number>();
+  #fresh = new Map<Target<K>, number>();
 
-  constructor(db: DirectoryDb) {
+  constructor(db: DirectorySql) {
     this.#db = db;
   }
 
@@ -27,7 +28,7 @@ export class DirectoryOutbox {
     const rows = this.#db.rows("SELECT id, kind, key, tries FROM outbox WHERE id > ? ORDER BY id", this.#through ?? 0);
     this.#through ??= 0;
     for (const row of rows) {
-      const id = row.id as number, kind = row.kind as Target["kind"], key = row.key as string;
+      const id = row.id as number, kind = row.kind as Target<K>["kind"], key = row.key as string;
       const k = `${kind} ${key}`;
       let target = this.#targets.get(k);
       if (!target) this.#targets.set(k, target = { kind, key, ids: [] });
@@ -49,7 +50,7 @@ export class DirectoryOutbox {
     return this.#db.one("SELECT MIN(next_at) AS at FROM outbox WHERE tries > 0")!.at as number | null;
   }
 
-  due(now: number): Iterable<Target> {
+  due(now: number): Iterable<Target<K>> {
     this.#collect();
     if (!this.#targets.size) return [];
     const retries = this.#db.rows("SELECT id, kind, key FROM outbox INDEXED BY outbox_retry WHERE tries > 0 AND next_at <= ?", now);
@@ -87,7 +88,7 @@ export class DirectoryOutbox {
     });
   }
 
-  sent(target: Target, ids: number[]): void {
+  sent(target: Target<K>, ids: number[]): void {
     this.#write(ids, "DELETE FROM outbox WHERE ");
     target.ids.splice(0, ids.length);
     if (!target.ids.length) this.#targets.delete(`${target.kind} ${target.key}`);
@@ -109,7 +110,7 @@ export class DirectoryOutbox {
   }
 
   // A failed storage transaction left the snapshot intact and may have left fresh ids below #through.
-  restore(target: Target): void {
+  restore(target: Target<K>): void {
     this.#fresh.set(target, target.ids[0]!);
   }
 }

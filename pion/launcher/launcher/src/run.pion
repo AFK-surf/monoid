@@ -19,6 +19,11 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
   let _ = spawn_engine(w, s, e, next, false)
 }
 
+// Cold starts (no serving station) use ready_max directly; handovers keep ready.
+fn initial_ready_ms(times : Times, next : Bool) -> Int64 {
+  if !next && times.ready_max > times.ready { times.ready_max } else { times.ready }
+}
+
 fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool) -> Bool {
   let args = [e.program]
   for v in station_args(s) { args.push(v) }
@@ -40,7 +45,7 @@ fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool
     info(label + " started (pid " + id.to_string() + ")")
   }
   let started = unsafe { now() }
-  let a = child(id, unsafe { peer() }, e, started, started + s.times.ready)
+  let a = child(id, unsafe { peer() }, e, started, started + initial_ready_ms(s.times, next))
   a.heal_trial = heal_trial
   a.trial = trial
   a.linked = s.front.id > 1

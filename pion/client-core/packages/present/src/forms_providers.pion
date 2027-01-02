@@ -534,7 +534,7 @@ fn fm_mode_way(own : Option[String], m : String, lang : String) -> core_bus::Typ
 /// `modeWords`: how a connect of `kind` says how its conversations become sessions.
 fn fm_mode_words(kind : Option[String], lang : String) -> core_bus::TypedModeWords {
   let feishu = kind == Some("feishu")
-  let own = if feishu || kind == Some("weixin") || kind == Some("telegram") || kind == Some("group") { kind } else { None }
+  let own = if feishu || kind == Some("weixin") || kind == Some("telegram") || kind == Some("group") || kind == Some("plugin") { kind } else { None }
   let (on, off) = match own {
     Some("feishu") => ("web-pages.connect.mentionOn.feishu", "web-pages.connect.mentionOff.feishu")
     Some("weixin") => ("web-pages.connect.mentionOn.weixin", "web-pages.connect.mentionOff.weixin")

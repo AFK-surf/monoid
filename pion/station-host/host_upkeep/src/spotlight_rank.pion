@@ -315,6 +315,7 @@ fn file_search_preflight_early_stats(pre : FileSearchPreflight) -> FileSearchSta
       cached_incomplete: pre.cached_incomplete,
       spot_ms: 0L,
       spot_deadline_hit: false,
+      spot_branches: SpotBranchStats::empty(),
       hit_visit_cap: false,
       cut: false,
       sidecar_used: false,
@@ -330,6 +331,7 @@ fn file_search_preflight_early_stats(pre : FileSearchPreflight) -> FileSearchSta
       cached_incomplete: false,
       spot_ms: if pre.used_spot { pre.spot_only_ms } else { 0L },
       spot_deadline_hit: pre.used_spot && pre.spot_timed_out,
+      spot_branches: pre.spot_branches,
       hit_visit_cap: pre.hit_visit_cap,
       cut: pre.cut,
       sidecar_used: pre.sidecar_used,
@@ -364,6 +366,6 @@ fn file_search_preflight_aborted(
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
     spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us,
-    spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
+    spot_deadline_hit: hit_deadline, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
   }
 }

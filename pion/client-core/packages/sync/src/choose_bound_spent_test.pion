@@ -262,3 +262,25 @@ test "bound preset spent: a preset picked while the scheduler is asked changes n
     ch_must(ch_s(ask, "profile") == case.3 && ch_s(ask, "profiles") == case.4, said)
   }
 }
+
+test "bound preset spent: an account read short for a station's choice is used up for the same models" {
+  let window = fn(whose : String, used : Int) -> String { "{\"label\":\"week\",\"scope\":\"" + whose + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":900000000}" }
+  let (gemini, others, opus) = (window("gemini", 78), window("3p", 10), window("Opus", 100))
+  for quota in [
+    "\"windows\":[" + opus + "," + window("Pro", 78) + "]",
+    "\"windows\":[" + gemini + "," + others + "," + opus + "]",
+    "\"windows\":[" + gemini + "," + others + "],\"scoped\":[" + opus + "]",
+  ] {
+    let whole = cp_j(bs_account("a", ",\"quota\":{\"state\":\"ok\"," + quota + "}", runtime="agy", model="claude-opus-5-6"))
+    for p in [whole, project_borrow_profile(whole)] {
+      for of in [("claude-opus-5-6", true), ("claude-sonnet-5-6", false), ("gemini-4-pro", false)] {
+        let (model, want) = of
+        let mut used_up = false
+        for w in present::cj_arr(present::quota_for(present::profile_quota(p), Some(model)), "windows") {
+          if present::cj_num(w, "usedPercent").unwrap_or(0.0) >= 100.0 { used_up = true }
+        }
+        ch_must(used_up == want, model + " of " + base_codec::json_stringify(p))
+      }
+    }
+  }
+}

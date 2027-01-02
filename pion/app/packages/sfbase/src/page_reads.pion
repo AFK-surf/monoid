@@ -386,9 +386,7 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     Page::Place("remote") | .RemoteConnect => {
       let terms_on = (src.asks_terminals)()
       OpenReads::{
-        // (the prefs too: 实验性功能's remoteWorkspace says which 远程 is drawn; the wide frame's workbench's tabs, as it
-        // was, kept in them)
-        asks: [stations, ("prefs", collections::ordered_map_new())],
+        asks: [stations],
         then: Some(fn(read) {
           let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
           match stations_view_of(read(stations)) {

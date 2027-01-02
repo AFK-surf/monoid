@@ -1,0 +1,1430 @@
+// Dictionary-normalized `chatListPluginData` subscription topic for `views.chat_list` (`v1alpha1` / `v1alpha2`).
+// Queries strictly over the pure portable `chat_clp_*` projection tables and `chat_tag`, joining `chat.json`
+// only for final K page rows; strictly enforces `chats_mine_only` and station authorization before querying.
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+let CLP_MAX_PEOPLE : Int = 16
+let CLP_MAX_STATES : Int = 8
+let CLP_MAX_STATIONS : Int = 16
+
+struct Clp2Query {
+  q_scope : String
+  mine : Bool
+  tags : Array[String]
+  tag_all : Bool
+  people : Array[String]
+  states : Array[String]
+  stations : Array[String]
+  unread : Bool
+  needs_human : Bool
+  active_only : Bool
+  decider : String
+  since_ms : Int64
+  until_ms : Int64
+  time_overlap : Bool
+  sort : String
+  limit : Int
+  cursor : Option[String]
+  key : String
+  host_search : String
+}
+
+fn clp_sort_strings(xs : Array[String]) -> Array[String] {
+  let out = xs.copy()
+  let n = out.length()
+  for i in 1..<n {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1] > cur {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = cur
+  }
+  out
+}
+
+/// What a page's cursor stands for: `q`, and what its chats are chosen by beside what is kept of them. `who`: where the view
+/// asks whom they wait on, all else that is read of (`clp_fetch_decider_map`): the viewer, and the workspace's members.
+fn clp2_query_fingerprint(q : Clp2Query, mine_only_policy : Bool, who : String) -> String {
+  let sorted_tags = clp_sort_strings(q.tags)
+  let sorted_people = clp_sort_strings(q.people)
+  let sorted_states = clp_sort_strings(q.states)
+  let sorted_stations = clp_sort_strings(q.stations)
+  let canon = q.q_scope + (if q.mine { "|mi=1" } else { "" }) + (if mine_only_policy { "|mp=1" } else { "" }) + "|" + sorted_tags.join(",") + "|" + (if q.tag_all { "all" } else { "any" }) +
+  "|" + (if q.unread { "1" } else { "0" }) + (if q.needs_human { "|nh=1" } else { "" }) +
+  (if q.active_only { "|ao=1" } else { "" }) +
+  (if q.decider.length() > 0 { "|dc=" + q.decider + "|" + who } else { "" }) +
+  (if sorted_people.length() > 0 { "|pp=" + sorted_people.join(",") } else { "" }) +
+  (if sorted_states.length() > 0 { "|st=" + sorted_states.join(",") } else { "" }) +
+  (if sorted_stations.length() > 0 { "|sa=" + sorted_stations.join(",") } else { "" }) +
+  "|" + q.since_ms.to_string() + "|" + q.until_ms.to_string() +
+  "|" + q.sort + (if q.time_overlap { "|ov=1" } else { "" }) + (if q.key.length() > 0 { "|k=" + q.key } else { "" }) +
+  (if q.host_search.length() > 0 { "|hs=" + q.host_search } else { "" })
+  // FNV-1a 32-bit hash rendered as lowercase hex.
+  let mut h : Int64 = 2166136261L
+  let bs = canon.to_bytes()
+  for i in 0..<bs.length() {
+    h = (h ^ bs[i].to_int().to_int64()) * 16777619L
+    h = h & 4294967295L
+  }
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  let mut shift = 28
+  while shift >= 0 {
+    let nib = ((h >> shift) & 15L).to_int()
+    sb.write_char(hex.code_unit_at(nib).unsafe_to_char())
+    shift -= 4
+  }
+  sb.to_string()
+}
+
+fn clp2_make_cursor(qfp : String, snap_ver : Int64, offset : Int) -> String {
+  "c1:" + qfp + ":" + snap_ver.to_string() + ":" + offset.to_string()
+}
+
+fn clp2_resolve_cursor(cursor : Option[String], qfp : String, snap_ver : Int64) -> (Int, Bool) {
+  guard cursor is Some(c) && c.length() > 0 else { return (0, false) }
+  let parts = c.split(":")
+  if parts.length() != 4 || parts[0] != "c1" || parts[1] != qfp {
+    return (0, true)
+  }
+  match base_codec::parse_int64_str(parts[2]) {
+    Some(sv) if sv == snap_ver => ()
+    _ => return (0, true)
+  }
+  match base_codec::parse_int64_str(parts[3]) {
+    Some(v) if v >= 0L && v < 2147483647L => (v.to_int(), false)
+    _ => (0, true)
+  }
+}
+
+fn clp_is_valid_state(s : String) -> Bool {
+  s == "need_human" || s == "working" || s == "waiting" || s == "watching" || s == "done"
+}
+
+fn clp_parse_str_list(
+  fs : Array[(String, base_codec::Json)],
+  key : String,
+  max_n : Int,
+  out : Array[String],
+) -> Unit {
+  match base_codec::json_obj_get(fs, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        if out.length() >= max_n {
+          break
+        }
+        match x {
+          base_codec::Json::Str(s) if s.length() > 0 && !out.contains(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn clp2_parse_query(topic : protocol::Topic) -> Result[Clp2Query, String] {
+  let mut q_scope = "all"
+  let mut mine = false
+  let tags : Array[String] = []
+  let people : Array[String] = []
+  let states_raw : Array[String] = []
+  let states : Array[String] = []
+  let stations : Array[String] = []
+  let mut tag_all = false
+  let mut unread = false
+  let mut needs_human = false
+  let mut active_only = false
+  let mut decider = ""
+  let mut since_ms = 0L
+  let mut has_since = false
+  let mut until_ms = 0L
+  let mut has_until = false
+  let mut time_overlap = false
+  let mut sort = "active_desc"
+  let mut limit = CLP_DEFAULT_LIMIT
+  let mut cursor : Option[String] = None
+  let mut key = ""
+  match topic.param("query") {
+    Some(base_codec::Json::Obj(fs)) => {
+      match base_codec::json_obj_get(fs, "scope") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "all" || s == "mine" || s == "watching" || s == "archived" {
+          q_scope = s
+        } else {
+          return Err("invalid query.scope: " + s)
+        }
+        Some(_) => return Err("query.scope must be a string")
+        None => ()
+      }
+      clp_parse_str_list(fs, "tags", CLP_MAX_TAGS, tags)
+      clp_parse_str_list(fs, "people", CLP_MAX_PEOPLE, people)
+      clp_parse_str_list(fs, "states", CLP_MAX_STATES, states_raw)
+      for st in states_raw {
+        if clp_is_valid_state(st) {
+          states.push(st)
+        } else {
+          return Err("invalid query.states entry: " + st)
+        }
+      }
+      clp_parse_str_list(fs, "stations", CLP_MAX_STATIONS, stations)
+      match base_codec::json_obj_get(fs, "tagMode") {
+        Some(base_codec::Json::Str(m)) =>
+        if m == "all" {
+          tag_all = true
+        } else if m == "any" {
+          tag_all = false
+        } else {
+          return Err("invalid query.tagMode: " + m)
+        }
+        Some(_) => return Err("query.tagMode must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "unread") {
+        Some(base_codec::Json::Bool(b)) => unread = b
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "mine") {
+        Some(base_codec::Json::Bool(b)) => mine = b
+        Some(base_codec::Json::Null) | None => ()
+        Some(_) => return Err("query.mine must be a boolean")
+      }
+      match base_codec::json_obj_get(fs, "needsHuman") {
+        Some(base_codec::Json::Bool(b)) => needs_human = b
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "activeOnly") {
+        Some(base_codec::Json::Bool(b)) => active_only = b
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "decider") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "me" || s == "others" {
+          decider = s
+        } else {
+          return Err("invalid query.decider: " + s)
+        }
+        Some(base_codec::Json::Null) | None => ()
+        Some(_) => return Err("query.decider must be a string")
+      }
+      match base_codec::json_obj_get(fs, "sinceMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
+          since_ms = n.to_int64()
+          has_since = true
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "untilMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
+          until_ms = n.to_int64()
+          has_until = true
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "timeOverlap") {
+        Some(base_codec::Json::Bool(b)) => time_overlap = b
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "sort") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "active" || s == "active_desc" {
+          sort = "active_desc"
+        } else if s == "created" || s == "created_desc" {
+          sort = "created_desc"
+        } else if s == "created_asc" {
+          sort = "created_asc"
+        } else if s == "active_asc" {
+          sort = "active_asc"
+        } else if s == "unread_first" {
+          sort = "unread_first"
+        } else {
+          return Err("invalid query.sort: " + s)
+        }
+        Some(_) => return Err("query.sort must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "limit") {
+        Some(base_codec::Json::Num(n, _)) if n == n => {
+          let v = n.to_int()
+          limit = if v < 1 { 1 } else if v > CLP_MAX_LIMIT { CLP_MAX_LIMIT } else { v }
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "cursor") {
+        Some(base_codec::Json::Str(c)) if c.length() > 0 => cursor = Some(c)
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "key") {
+        Some(base_codec::Json::Str(k)) if k.length() > 0 => key = k
+        Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) | None => ()
+        Some(_) => return Err("query.key must be a string")
+      }
+    }
+    Some(base_codec::Json::Null) | None => ()
+    _ => return Err("query must be an object")
+  }
+  if has_since && has_until && since_ms > until_ms {
+    return Err("query.sinceMs must be <= query.untilMs")
+  }
+  if decider.length() > 0 && !needs_human {
+    return Err("query.decider requires query.needsHuman=true")
+  }
+  let host_search = match topic.param("hostSearch") {
+    Some(base_codec::Json::Str(s)) => present::mn_lower(s.trim())
+    _ => ""
+  }
+  Ok(Clp2Query::{ q_scope, mine, tags, tag_all, people, states, stations, unread, needs_human, active_only, decider, since_ms, until_ms, time_overlap, sort, limit, cursor, key, host_search })
+}
+
+fn clp2_intern_person(
+  people : Array[core_bus::TypedClpPerson],
+  index : Map[String, Int],
+  id : String,
+  name_of : (String) -> String,
+) -> Int {
+  match index.get(id) {
+    Some(i) => i
+    None => {
+      let idx = people.length()
+      let nm = name_of(id)
+      people.push(core_bus::TypedClpPerson::{ id, name: if nm.length() > 0 { nm } else { id }, me: None })
+      index.set(id, idx)
+      idx
+    }
+  }
+}
+
+fn clp_wants_v2(topic : protocol::Topic) -> Bool {
+  if topic.param_bool("includeSummary").unwrap_or(false) {
+    return true
+  }
+  match topic.param("hostSearch") {
+    Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => return true
+    _ => ()
+  }
+  match topic.param("query") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for kv in fs {
+        match kv.0 {
+          "mine" | "people" | "states" | "stations" | "needsHuman" | "activeOnly" | "timeOverlap" | "decider" => return true
+          "sort" =>
+          match kv.1 {
+            base_codec::Json::Str("active_asc") => return true
+            _ => ()
+          }
+          "cursor" =>
+          match kv.1 {
+            base_codec::Json::Str(c) if c.starts_with("hs:") => return true
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn ClientCore::evaluate_chat_list_plugin_v2(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic, "scope")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "not_found",
+      message: i18n::tr(self.lang, "core-misc.account.no_access"),
+    }))
+  }
+  if self.membership.has_pending_auth_confirm(ws) {
+    self.ensure_confirmed_workspace_stations_refresh(ws, key_prefix="chats:")
+  }
+  let q = match clp2_parse_query(topic) {
+    Ok(v) => v
+    Err(msg) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "bad_params",
+      message: msg,
+    }))
+  }
+  let mine_only_policy = self.membership.chats_mine_only(ws)
+  let mut members_cache : Option[views::Members] = None
+  let get_members = fn() -> views::Members {
+    match members_cache {
+      Some(m) => m
+      None => {
+        let m = self.live_members_index(ws)
+        members_cache = Some(m)
+        m
+      }
+    }
+  }
+  let viewer_me = self.viewer_marks.me_json()
+  let who = if q.decider.length() > 0 { base_codec::json_stringify(viewer_me) + "|" + get_members().key() } else { "" }
+  let qfp = clp2_query_fingerprint(q, mine_only_policy, who)
+  let snap_ver = opened_chat_gen(self.db)
+  let (start_offset, cursor_reset) = clp2_resolve_cursor(q.cursor, qfp, snap_ver)
+  let reset_opt : Option[Bool] = if cursor_reset { Some(true) } else { None }
+  let include_meta = topic.param_bool("includeMeta").unwrap_or(false)
+  let include_title = topic.param_bool("includeTitle").unwrap_or(false)
+  let include_stations = topic.param_bool("includeStations").unwrap_or(false)
+  let include_people = topic.param_bool("includePeople").unwrap_or(false)
+  let include_folders = topic.param_bool("includeFolders").unwrap_or(false)
+  let max_bytes = clp_max_bytes(topic)
+  let mine_forced = mine_only_policy || q.q_scope == "mine" || q.mine
+  let can_write = !self.membership.is_revoked(ws) && !self.membership.is_unauthenticated()
+  let policy = core_bus::TypedClpPolicy::{ mineOnly: mine_only_policy, canWrite: can_write }
+
+  if !include_meta {
+    let empty_view = core_bus::TypedChatListPluginDataView::{
+      stations: core_bus::Rows::of([]),
+      people: core_bus::Rows::of([]),
+      tags: core_bus::Rows::of([]),
+      folders: core_bus::Rows::of([]),
+      chats: core_bus::Rows::of([]),
+      page: core_bus::TypedClpPage::{ total: 0, truncated: false, cursor: None, reset: reset_opt },
+      policy,
+      summary: None,
+      hostRows: Some(core_bus::Rows::of([])),
+      qfp: Some(qfp),
+      snapVer: Some(snap_ver),
+      rowCursors: None,
+      startOffset: Some(0),
+      hostSearchApplied: None,
+    }
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(empty_view)))
+  }
+
+  // Resolve authorized scope and query station addresses BEFORE dirty checks so out-of-scope
+  // dirty rows (other stations or archived rows) never trigger dirty merge or fallback.
+  let briefs = self.confirmed_station_briefs(ws, lang=Some(self.lang))
+  let station_briefs_by_addr : Map[String, core_bus::TypedClpStation] = Map::new()
+  let station_names : Map[String, String] = Map::new()
+  let scope_addresses : Array[String] = []
+  let query_addresses : Array[String] = []
+  for b in briefs {
+    if !self.can_read_station(b.address) {
+      continue
+    }
+    station_briefs_by_addr.set(b.address, core_bus::TypedClpStation::{ id: b.id, name: b.name, emoji: b.emoji, icon: b.icon })
+    station_names.set(b.address, b.name)
+    scope_addresses.push(b.address)
+    if q.stations.length() == 0 || q.stations.contains(b.id) || q.stations.contains(b.address) {
+      query_addresses.push(b.address)
+    }
+  }
+
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let is_archived = archived == 1
+
+  // On-demand DDL install only (zero synchronous backfill or dirty-key flush in the user read path).
+  // `!clp_ready`: canonical `chat` fallback (0 writes).
+  // `clp_ready` + no dirty rows in `query_addresses`: pure `chat_clp_*` fast path (1.00x).
+  // `clp_ready` + any dirty rows in `query_addresses`: threshold-free two-stream keyed merge (0 writes).
+  let mut clp_ready = false
+  if self.db.is_read_only() {
+    clp_ready = is_chat_clp_ready(self.db)
+  } else if !self.db.verified_tables.contains("chat_clp_installed") {
+    match ensure_chat_clp_ddl_only(self.db) {
+      sql::SqlResult::Ok(r) => clp_ready = r
+      sql::SqlResult::Err(_) => clp_ready = false
+    }
+  } else {
+    clp_ready = is_chat_clp_ready(self.db)
+  }
+  let has_dirty_query = clp_ready && has_chat_clp_dirty_in_scope(self.db, archived, query_addresses)
+  let has_dirty_scope = if !clp_ready {
+    false
+  } else if has_dirty_query {
+    true
+  } else if query_addresses.length() == scope_addresses.length() {
+    false
+  } else {
+    has_chat_clp_dirty_in_scope(self.db, archived, scope_addresses)
+  }
+  let use_dirty_merge = clp_ready && has_dirty_query
+  let use_canonical = !clp_ready
+  if !self.db.is_read_only() && (!clp_ready || has_dirty_scope || has_chat_clp_dirty(self.db)) {
+    self.maint_chat_clp()
+  }
+
+  let folder_names_by_id : Map[String, String] = Map::new()
+  if include_folders {
+    let folder_doc = self.folder_doc_now(ws)
+    if base_codec::json_get(folder_doc, "folders") is Some(base_codec::Json::Obj(frows)) {
+      for pair in frows {
+        if j_bool(pair.1, "gone") {
+          continue
+        }
+        folder_names_by_id.set(pair.0, j_str(pair.1, "name"))
+      }
+    }
+  }
+
+  let member_names : Map[String, String] = Map::new()
+  if include_people {
+    let members = get_members()
+    for m in members.list {
+      let nm = j_str(m, "name")
+      if nm.length() == 0 {
+        continue
+      }
+      let mid = j_str(m, "id")
+      if mid.length() > 0 { member_names.set(mid, nm) }
+      let sub = j_str(m, "sub")
+      if sub.length() > 0 { member_names.set(sub, nm) }
+      let email = j_str(m, "email")
+      if email.length() > 0 { member_names.set(email, nm) }
+    }
+  }
+
+  let now_ms = self.rt.now()
+  let hs_applied : Option[Bool] = if q.host_search.length() > 0 { Some(true) } else { None }
+  let dm_map : Map[String, Bool] = Map::new()
+  let mut hs_opt : Option[ClpHostSearchPlan] = None
+  let mut driver_opt : Option[ClpDriver] = None
+  let mut clean_possible_all = false
+  let mut more_batches = false
+  let mut clean_off = start_offset
+  let mut clean_more = false
+  let mut clean_buf : Array[ClpKeyRow] = []
+  let mut clean_buf_pos = 0
+  let mut dirty_off = 0
+  let mut dirty_more = false
+  let mut dirty_buf : Array[ClpKeyRow] = []
+  let mut dirty_buf_pos = 0
+  let mut prefetched_keys : Array[ClpKeyRow] = []
+  let mut prefetched_lim = 0
+  let (total0, start0, init_keys0, summary_raw_opt0, batch_mode0) = if q.key.length() > 0 {
+    match clp_split_key(q.key) {
+      Some((k_st, k_target)) if station_briefs_by_addr.contains(k_st) => {
+        let k_dirty = clp_ready && (has_chat_clp_dirty_in_scope(self.db, 0, [k_st]) || has_chat_clp_dirty_in_scope(self.db, 1, [k_st]))
+        let key_res = if use_canonical || k_dirty {
+          clp_legacy_keys_by_key(self.db, k_st, k_target, mine_only_policy)
+        } else {
+          clp_read_keys_by_key(self.db, k_st, k_target, mine_only_policy)
+        }
+        match key_res {
+          sql::SqlResult::Ok(rs) => {
+            let auth_rs : Array[ClpKeyRow] = []
+            for r in rs {
+              if station_briefs_by_addr.contains(r.station) {
+                auth_rs.push(r)
+              }
+            }
+            (auth_rs.length(), 0, auth_rs, Some(clp_empty_summary()), 0)
+          }
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      _ => (0, 0, [], Some(clp_empty_summary()), 0)
+    }
+  } else if use_canonical {
+    let base_q = Clp2Query::{ ..q, needs_human: false, active_only: false }
+    let total_cnt = match clp_legacy_count(self.db, query_addresses, q, mine_forced, station_names, member_names, now_ms) {
+      sql::SqlResult::Ok(n) => n
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let sum_val = if total_cnt == 0 && !q.needs_human && !q.active_only {
+      clp_empty_summary()
+    } else {
+      match clp_legacy_summary(self.db, query_addresses, base_q, mine_forced, station_names, member_names, now_ms) {
+        sql::SqlResult::Ok(s) => s
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+    }
+    if total_cnt == 0 {
+      (0, 0, [], Some(sum_val), 0)
+    } else if start_offset >= total_cnt {
+      (total_cnt, total_cnt, [], Some(sum_val), 0)
+    } else {
+      more_batches = true
+      (total_cnt, start_offset, [], Some(sum_val), 2)
+    }
+  } else if use_dirty_merge {
+    let hs = match clp_build_host_search_plan(self.db, archived, query_addresses, station_names, member_names, q.host_search) {
+      sql::SqlResult::Ok(p) => p
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let driver = match clp_choose_driver(self.db, query_addresses, q, mine_forced, hs, now_ms) {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let hs_impossible = hs.active && !hs.text_possible && hs.matched_stations.length() == 0 && hs.matched_people.length() == 0
+    let clean_possible = !(query_addresses.length() == 0 || driver.mode == CLP_DRIVE_IMPOSSIBLE || hs_impossible)
+    clean_possible_all = clean_possible
+    hs_opt = Some(hs)
+    driver_opt = Some(driver)
+    let (clean_cnt, from_chat_counts) = if clean_possible {
+      match clp_count_meta(self.db, query_addresses, q, mine_forced, hs, driver, now_ms, exclude_dirty=true) {
+        sql::SqlResult::Ok(pair) => pair
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+    } else {
+      (0, false)
+    }
+    let d_cnt = match clp_dirty_count(self.db, query_addresses, q, mine_forced, station_names, member_names, now_ms) {
+      sql::SqlResult::Ok(n) => n
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let total_cnt = if from_chat_counts { clean_cnt } else { clean_cnt + d_cnt }
+    let base_q = Clp2Query::{ ..q, needs_human: false, active_only: false }
+    let sum_val = if total_cnt == 0 && !q.needs_human && !q.active_only {
+      clp_empty_summary()
+    } else {
+      let base_driver = if q.needs_human && (driver.mode == CLP_DRIVE_IMPOSSIBLE || driver.mode == CLP_DRIVE_ACTIVE) {
+        match clp_choose_driver(self.db, query_addresses, base_q, mine_forced, hs, now_ms) {
+          sql::SqlResult::Ok(d) => d
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      } else {
+        driver
+      }
+      let base_clean_possible = !(query_addresses.length() == 0 || base_driver.mode == CLP_DRIVE_IMPOSSIBLE || hs_impossible)
+      let clean_sum = if base_clean_possible {
+        match clp_read_summary_meta(self.db, query_addresses, base_q, mine_forced, hs, base_driver, now_ms, exclude_dirty=true) {
+          sql::SqlResult::Ok(s) => s
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      } else {
+        clp_empty_summary()
+      }
+      match clp_dirty_merge_summary(self.db, clean_sum, query_addresses, base_q, mine_forced, hs, base_driver, station_names, member_names, now_ms) {
+        sql::SqlResult::Ok(s) => s
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+    }
+    if total_cnt == 0 {
+      (0, 0, [], Some(sum_val), 0)
+    } else if start_offset >= total_cnt {
+      (total_cnt, total_cnt, [], Some(sum_val), 0)
+    } else {
+      let (co, di) = match clp_dirty_seek_clean_offset(self.db, query_addresses, q, mine_forced, hs, driver, station_names, member_names, now_ms, d_cnt, start_offset, clean_possible) {
+        sql::SqlResult::Ok(pair) => pair
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+      clean_off = co
+      dirty_off = di
+      clean_more = clean_possible
+      dirty_more = dirty_off < d_cnt
+      more_batches = clean_more || dirty_more
+      (total_cnt, start_offset, [], Some(sum_val), 3)
+    }
+  } else {
+    let hs = match clp_build_host_search_plan(self.db, archived, query_addresses, station_names, member_names, q.host_search) {
+      sql::SqlResult::Ok(p) => p
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let driver = match clp_choose_driver(self.db, query_addresses, q, mine_forced, hs, now_ms) {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let hs_impossible = hs.active && !hs.text_possible && hs.matched_stations.length() == 0 && hs.matched_people.length() == 0
+    let impossible = query_addresses.length() == 0 || driver.mode == CLP_DRIVE_IMPOSSIBLE || hs_impossible
+    if impossible {
+      let sum_val = if q.needs_human && query_addresses.length() > 0 && !hs_impossible {
+        let base_q = Clp2Query::{ ..q, needs_human: false, active_only: false }
+        let base_driver = match clp_choose_driver(self.db, query_addresses, base_q, mine_forced, hs, now_ms) {
+          sql::SqlResult::Ok(d) => d
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+        match clp_read_summary_meta(self.db, query_addresses, base_q, mine_forced, hs, base_driver, now_ms) {
+          sql::SqlResult::Ok(s) => s
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      } else {
+        clp_empty_summary()
+      }
+      (0, 0, [], Some(sum_val), 0)
+    } else {
+      let base_q = Clp2Query::{ ..q, needs_human: false, active_only: false }
+      let win_ok = clp_can_window_count(q, driver, mine_forced) && clp_try_chat_counts(self.db, query_addresses, q, mine_forced, hs) is None
+      let total_cnt = if win_ok {
+        let init_lim = if q.limit == 1 { 1 } else { 2 }
+        let (fk, tot_opt) = match clp_read_keys_meta_with_total(self.db, query_addresses, q, mine_forced, hs, driver, init_lim, start_offset, now_ms) {
+          sql::SqlResult::Ok(pair) => pair
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+        if fk.length() > 0 {
+          prefetched_keys = fk
+          prefetched_lim = init_lim
+          tot_opt.unwrap_or(0)
+        } else if start_offset == 0 {
+          0
+        } else {
+          match clp_count_meta(self.db, query_addresses, q, mine_forced, hs, driver, now_ms) {
+            sql::SqlResult::Ok(pair) => pair.0
+            sql::SqlResult::Err(e) =>
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        }
+      } else {
+        match clp_count_meta(self.db, query_addresses, q, mine_forced, hs, driver, now_ms) {
+          sql::SqlResult::Ok(pair) => pair.0
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      let sum_val = if total_cnt == 0 && !q.needs_human && !q.active_only {
+        clp_empty_summary()
+      } else {
+        let base_driver = if q.needs_human && driver.mode == CLP_DRIVE_ACTIVE {
+          match clp_choose_driver(self.db, query_addresses, base_q, mine_forced, hs, now_ms) {
+            sql::SqlResult::Ok(d) => d
+            sql::SqlResult::Err(e) =>
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+        } else {
+          driver
+        }
+        match clp_read_summary_meta(self.db, query_addresses, base_q, mine_forced, hs, base_driver, now_ms) {
+          sql::SqlResult::Ok(s) => s
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      hs_opt = Some(hs)
+      driver_opt = Some(driver)
+      clean_possible_all = true
+      if total_cnt == 0 {
+        prefetched_keys = []
+        (0, 0, [], Some(sum_val), 0)
+      } else if start_offset >= total_cnt {
+        prefetched_keys = []
+        (total_cnt, total_cnt, [], Some(sum_val), 0)
+      } else {
+        more_batches = if prefetched_keys.length() > 0 {
+          prefetched_keys.length() >= prefetched_lim && (start_offset + prefetched_keys.length()) < total_cnt
+        } else {
+          true
+        }
+        (total_cnt, start_offset, [], Some(sum_val), 1)
+      }
+    }
+  }
+  let mut total = total0
+  let mut start = start0
+  let mut init_keys = init_keys0
+  let mut summary_raw_opt = summary_raw_opt0
+  let mut batch_mode = batch_mode0
+  if q.needs_human && q.key.length() == 0 {
+    let base_sum = summary_raw_opt.unwrap_or(clp_empty_summary())
+    let (resolved_keys, resolved_sum, replaced) = match clp_resolve_need_human_deciders(
+      self.db, query_addresses, q, mine_forced, hs_opt, driver_opt, station_names, member_names,
+      now_ms, use_canonical, use_dirty_merge, clean_possible_all, total, base_sum, viewer_me, get_members, dm_map,
+    ) {
+      sql::SqlResult::Ok(triple) => triple
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    summary_raw_opt = Some(resolved_sum)
+    if replaced {
+      total = resolved_keys.length()
+      start = if start_offset >= total { total } else { start_offset }
+      init_keys = clp_slice_keys(resolved_keys, start, q.limit)
+      prefetched_keys = []
+      batch_mode = 0
+      more_batches = false
+    }
+  }
+  let cand_cap = max_bytes / 3
+  let known_tags : Array[String] = []
+  let known_tag_idx : Map[String, Int] = Map::new()
+  let known_people : Array[String] = []
+  let known_person_idx : Map[String, Int] = Map::new()
+  let summary_opt : Option[core_bus::TypedClpSummary] = match summary_raw_opt {
+    Some(base_sum) => {
+      let cands = if use_canonical {
+        clp_legacy_candidates(self.db, scope_addresses, archived, mine_forced, include_people, include_stations, station_briefs_by_addr, member_names, cand_cap)
+      } else {
+        clp_read_candidates(self.db, scope_addresses, archived, mine_forced, include_people, include_stations, station_briefs_by_addr, member_names, cand_cap, exclude_dirty=has_dirty_scope)
+      }
+      match cands {
+        sql::SqlResult::Ok(cs) => {
+          for tg in cs.tags {
+            if !known_tag_idx.contains(tg) {
+              known_tag_idx.set(tg, known_tags.length())
+              known_tags.push(tg)
+            }
+          }
+          if include_people {
+            for p in cs.people {
+              if !known_person_idx.contains(p.id) {
+                known_person_idx.set(p.id, known_people.length())
+                known_people.push(p.id)
+              }
+            }
+          }
+          Some(clp_attach_candidates(base_sum, cs, max_bytes))
+        }
+        sql::SqlResult::Err(_) => Some(base_sum)
+      }
+    }
+    None => None
+  }
+  let name_of = fn(pid : String) -> String {
+    match member_names.get(pid) {
+      Some(nm) => nm
+      None => pid
+    }
+  }
+
+  let stations : Array[core_bus::TypedClpStation] = []
+  let station_idx : Map[String, Int] = Map::new()
+  let people : Array[core_bus::TypedClpPerson] = []
+  let people_idx : Map[String, Int] = Map::new()
+  let tags : Array[String] = []
+  let tag_idx : Map[String, Int] = Map::new()
+  let folders : Array[core_bus::TypedClpFolder] = []
+  let folder_idx : Map[String, Int] = Map::new()
+  let chats : Array[core_bus::TypedClpChat] = []
+  let landed_keys : Array[(String, Int, String)] = []
+  let landed_meta : Array[(ClpKeyRow, ClpWireRow, Array[String], Array[String], core_bus::TypedClpChat)] = []
+  let mut truncated = false
+  let mut next_cursor : Option[String] = None
+  let mut key_needs_human = 0
+
+  // Precompute exact Wasm-bound envelope size (excluding host-only fields) in O(1) per row.
+  let empty_page = core_bus::TypedClpPage::{ total, truncated: false, cursor: None, reset: reset_opt }
+  let wire_empty = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of([]),
+    people: core_bus::Rows::of([]),
+    tags: core_bus::Rows::of([]),
+    folders: core_bus::Rows::of([]),
+    chats: core_bus::Rows::of([]),
+    page: empty_page,
+    policy,
+    summary: summary_opt,
+    hostRows: None,
+    qfp: None,
+    snapVer: None,
+    rowCursors: None,
+    startOffset: None,
+    hostSearchApplied: None,
+  }
+  let mut used_bytes = clp_json_bytes(wire_empty) - core_bus::clp_page_wire_bytes(empty_page)
+
+  // Phase 1a/1b: buffer key+scalar rows (2 -> 8 -> 16 -> 32, capped by `rem_bytes`) with 0-text-byte
+  // strict lower bounds, reject overflowing rows before dict fetch, and deduplicate dicts across all batches.
+  let ref_min_bytes = fn(n : Int) -> Int { if n > 0 { n * 2 - 1 } else { 0 } }
+  let mut local_i = 0
+  let mut fetched = 0
+  let mut batch_no = 0
+  let mut first_batch = true
+  let mut wire_buf : Array[(ClpKeyRow, ClpWireRow)] = []
+  let mut wire_buf_pos = 0
+  let mut buf_tags_len = 0
+  let mut buf_people_len = 0
+  while !truncated {
+    let rem_bytes = if max_bytes > used_bytes { max_bytes - used_bytes } else { 0 }
+    if wire_buf_pos >= wire_buf.length() {
+      let new_keys = if batch_mode == 1 && prefetched_keys.length() > 0 {
+        let pk = prefetched_keys
+        prefetched_keys = []
+        batch_no = 1
+        fetched += pk.length()
+        pk
+      } else if batch_mode > 0 {
+        if fetched >= q.limit || !more_batches {
+          break
+        }
+        batch_no += 1
+        let rem_rows = q.limit - fetched
+        let mut batch_cap = if rem_rows == 1 {
+          1
+        } else if batch_no == 1 {
+          2
+        } else if batch_no == 2 {
+          8
+        } else if batch_no == 3 {
+          16
+        } else {
+          32
+        }
+        if rem_bytes <= 1500 && batch_cap > 1 {
+          batch_cap = 1
+        } else if rem_bytes <= 3000 && batch_cap > 2 {
+          batch_cap = 2
+        } else if rem_bytes <= 6000 && batch_cap > 4 {
+          batch_cap = 4
+        } else if rem_bytes <= 10000 && batch_cap > 8 {
+          batch_cap = 8
+        }
+        let batch_lim = if rem_rows < batch_cap { rem_rows } else { batch_cap }
+        let picked = if batch_mode == 3 {
+          let hs_plan = match hs_opt {
+            Some(p) => p
+            None => break
+          }
+          let drv = match driver_opt {
+            Some(d) => d
+            None => break
+          }
+          let merged : Array[ClpKeyRow] = []
+          while merged.length() < batch_lim {
+            if clean_buf_pos >= clean_buf.length() && clean_more {
+              let need = batch_lim - merged.length()
+              match clp_read_keys_meta(self.db, query_addresses, q, mine_forced, hs_plan, drv, need, clean_off, now_ms, exclude_dirty=true) {
+                sql::SqlResult::Ok(xs) => {
+                  clean_off += xs.length()
+                  if xs.length() < need { clean_more = false }
+                  clean_buf = xs
+                  clean_buf_pos = 0
+                }
+                sql::SqlResult::Err(e) =>
+                return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+              }
+            }
+            if dirty_buf_pos >= dirty_buf.length() && dirty_more {
+              let need = batch_lim - merged.length()
+              match clp_dirty_keys_page(self.db, query_addresses, q, mine_forced, station_names, member_names, now_ms, need, dirty_off) {
+                sql::SqlResult::Ok(xs) => {
+                  dirty_off += xs.length()
+                  if xs.length() < need { dirty_more = false }
+                  dirty_buf = xs
+                  dirty_buf_pos = 0
+                }
+                sql::SqlResult::Err(e) =>
+                return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+              }
+            }
+            let has_clean = clean_buf_pos < clean_buf.length()
+            let has_dirty = dirty_buf_pos < dirty_buf.length()
+            if !has_clean && !has_dirty {
+              break
+            } else if has_clean && !has_dirty {
+              merged.push(clean_buf[clean_buf_pos])
+              clean_buf_pos += 1
+            } else if !has_clean && has_dirty {
+              merged.push(dirty_buf[dirty_buf_pos])
+              dirty_buf_pos += 1
+            } else if clp_key_cmp(dirty_buf[dirty_buf_pos], clean_buf[clean_buf_pos], q.sort, is_archived) <= 0 {
+              merged.push(dirty_buf[dirty_buf_pos])
+              dirty_buf_pos += 1
+            } else {
+              merged.push(clean_buf[clean_buf_pos])
+              clean_buf_pos += 1
+            }
+          }
+          more_batches = clean_buf_pos < clean_buf.length() || clean_more || dirty_buf_pos < dirty_buf.length() || dirty_more
+          merged
+        } else {
+          let picked_res = if batch_mode == 1 {
+            let hs_plan = match hs_opt {
+              Some(p) => p
+              None => break
+            }
+            let drv = match driver_opt {
+              Some(d) => d
+              None => break
+            }
+            clp_read_keys_meta(self.db, query_addresses, q, mine_forced, hs_plan, drv, batch_lim, start + fetched, now_ms)
+          } else {
+            clp_legacy_keys(self.db, query_addresses, q, mine_forced, station_names, member_names, now_ms, batch_lim, start + fetched)
+          }
+          let xs = match picked_res {
+            sql::SqlResult::Ok(ys) => ys
+            sql::SqlResult::Err(e) =>
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          }
+          if xs.length() < batch_lim {
+            more_batches = false
+          }
+          xs
+        }
+        let picked_len = picked.length()
+        fetched += picked_len
+        if picked_len == 0 {
+          break
+        }
+        picked
+      } else if first_batch {
+        first_batch = false
+        init_keys
+      } else {
+        break
+      }
+      if new_keys.length() == 0 {
+        break
+      }
+      let scalar_tuples : Array[(String, Int, String)] = []
+      for kr in new_keys {
+        scalar_tuples.push((kr.station, kr.archived, kr.id))
+      }
+      buf_tags_len = tags.length()
+      buf_people_len = people.length()
+      let scalars = match clp_fetch_wire_scalars(self.db, scalar_tuples, include_title, include_people, tags, people, member_names) {
+        sql::SqlResult::Ok(xs) => xs
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+      wire_buf = []
+      for si, kr in new_keys {
+        wire_buf.push((kr, scalars[si]))
+      }
+      wire_buf_pos = 0
+    }
+    while wire_buf_pos < wire_buf.length() {
+      let (chk_kr, chk_wr) = wire_buf[wire_buf_pos]
+      if station_briefs_by_addr.contains(chk_kr.station) && (!mine_only_policy || chk_wr.mine == 1) {
+        break
+      }
+      wire_buf_pos += 1
+    }
+    let avail = wire_buf.length() - wire_buf_pos
+    if avail <= 0 {
+      continue
+    }
+    // Strict lower-bound gate before fetching dicts for `wire_buf[wire_buf_pos]`.
+    let (head_kr, head_wr) = wire_buf[wire_buf_pos]
+    let head_i = start + local_i
+    let head_st_ref = if include_stations {
+      match station_idx.get(head_kr.station) {
+        Some(si) => si
+        None => stations.length()
+      }
+    } else {
+      -1
+    }
+    let head_st_add = if include_stations && !station_idx.contains(head_kr.station) {
+      match station_briefs_by_addr.get(head_kr.station) {
+        Some(st) => (if stations.length() > 0 { 1 } else { 0 }) + core_bus::clp_station_wire_bytes(st)
+        None => 0
+      }
+    } else {
+      0
+    }
+    let (head_folder, head_folder_add) = if include_folders {
+      match head_wr.folder {
+        Some(f) if f.length() > 0 =>
+        match folder_names_by_id.get(f) {
+          Some(fname) => {
+            let fa = if !folder_idx.contains(f) {
+              (if folders.length() > 0 { 1 } else { 0 }) + core_bus::clp_folder_wire_bytes(core_bus::TypedClpFolder::{ id: f, name: fname })
+            } else {
+              0
+            }
+            (Some(f), fa)
+          }
+          None => (None, 0)
+        }
+        _ => (None, 0)
+      }
+    } else {
+      (None, 0)
+    }
+    let head_key_id = match head_wr.session {
+      Some(s) if s.length() > 0 => s
+      _ => head_kr.id
+    }
+    let head_title = if include_title && head_wr.title.length() > 0 {
+      Some(plugins_cut(head_wr.title, CLP_TITLE_MAX_BYTES))
+    } else {
+      None
+    }
+    let head_dm : Option[Bool] = if head_wr.status == "need_human" {
+      let hmk = clp_decider_map_key(head_kr.station, head_kr.archived, head_kr.id)
+      if !dm_map.contains(hmk) {
+        match clp_fetch_decider_map(self.db, [(head_kr.station, head_kr.archived, head_kr.id)], viewer_me, get_members, dm_map) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      Some(dm_map.get(hmk).unwrap_or(true))
+    } else {
+      None
+    }
+    let head_base_entry = core_bus::TypedClpChat::{
+      k: head_kr.station + "/" + head_key_id,
+      s: head_st_ref,
+      st: head_wr.status,
+      p: core_bus::Rows::of([]),
+      t: core_bus::Rows::of([]),
+      ca: head_kr.created_at,
+      at: head_kr.last_active,
+      parent: clp_decode_parent(head_wr.raw_parent, head_kr.station),
+      u: head_kr.unread > 0,
+      m: head_wr.mine == 1,
+      dm: head_dm,
+      pin: head_kr.pinned_at.is_some(),
+      f: head_folder,
+      title: head_title,
+    }
+    let head_base_chat_add = (if chats.length() > 0 { 1 } else { 0 }) +
+    core_bus::clp_chat_wire_bytes(head_base_entry) +
+    ref_min_bytes(head_wr.n_tags) +
+    ref_min_bytes(if include_people { head_wr.n_people } else { 0 })
+    let head_probe_truncated = (head_i + 1) < total
+    let head_probe_cursor = if head_probe_truncated { Some(clp2_make_cursor(qfp, snap_ver, head_i + 1)) } else { None }
+    let head_probe_page_bytes = core_bus::clp_page_wire_bytes(core_bus::TypedClpPage::{
+      total,
+      truncated: head_probe_truncated,
+      cursor: head_probe_cursor,
+      reset: reset_opt,
+    })
+    let head_fixed_add = head_st_add + head_folder_add + head_base_chat_add + head_probe_page_bytes
+    let mut head_tags_lb = head_wr.est_tags_lb
+    let mut head_people_lb = if include_people { head_wr.est_people_lb } else { 0 }
+    if used_bytes + head_fixed_add + head_tags_lb + head_people_lb > max_bytes {
+      if tags.length() != buf_tags_len || people.length() != buf_people_len {
+        let (rc_t, rc_p) = match clp_recheck_row_min_bytes(self.db, (head_kr.station, head_kr.archived, head_kr.id), include_people, tags, people, member_names) {
+          sql::SqlResult::Ok(pair) => pair
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+        head_tags_lb = rc_t
+        head_people_lb = if include_people { rc_p } else { 0 }
+      }
+      if used_bytes + head_fixed_add + head_tags_lb + head_people_lb > max_bytes {
+        if chats.length() == 0 {
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+            code: "payload_too_large",
+            message: "chatListPluginData budget too small for one row",
+          }))
+        }
+        truncated = true
+        next_cursor = Some(clp2_make_cursor(qfp, snap_ver, head_i))
+        break
+      }
+    }
+    let mut prefix_len = 1
+    let mut est_sum = head_fixed_add + head_tags_lb + head_people_lb
+    while prefix_len < avail {
+      if prefix_len >= 16 && rem_bytes <= 10000 {
+        break
+      }
+      let (_, wr) = wire_buf[wire_buf_pos + prefix_len]
+      let title_b = if include_title && wr.title.length() > 0 { plugins_cut(wr.title, CLP_TITLE_MAX_BYTES).to_bytes().length() } else { 0 }
+      let row_dict_est = wr.est_tags_lb + (if include_people { wr.est_people_lb } else { 0 })
+      if row_dict_est > rem_bytes / 2 {
+        break
+      }
+      let row_est = 128 + title_b + ref_min_bytes(wr.n_tags) + ref_min_bytes(if include_people { wr.n_people } else { 0 }) + row_dict_est
+      if est_sum + row_est > rem_bytes {
+        break
+      }
+      est_sum += row_est
+      prefix_len += 1
+    }
+    let slice_start = wire_buf_pos
+    wire_buf_pos += prefix_len
+    let key_tuples : Array[(String, Int, String)] = []
+    for pi in 0..<prefix_len {
+      let (kr, _) = wire_buf[slice_start + pi]
+      key_tuples.push((kr.station, kr.archived, kr.id))
+    }
+    let (tags_by_row, people_by_row) = match clp_fetch_batch_dicts(self.db, key_tuples, include_people, known_tags, known_tag_idx, known_people, known_person_idx) {
+      sql::SqlResult::Ok(pair) => pair
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    let dm_need_keys : Array[(String, Int, String)] = []
+    for pi in 0..<prefix_len {
+      let (kr, wr) = wire_buf[slice_start + pi]
+      if wr.status == "need_human" && !dm_map.contains(clp_decider_map_key(kr.station, kr.archived, kr.id)) {
+        dm_need_keys.push((kr.station, kr.archived, kr.id))
+      }
+    }
+    if dm_need_keys.length() > 0 {
+      match clp_fetch_decider_map(self.db, dm_need_keys, viewer_me, get_members, dm_map) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) =>
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      }
+    }
+    for bi in 0..<prefix_len {
+      let (kr, wrow) = wire_buf[slice_start + bi]
+      if !station_briefs_by_addr.contains(kr.station) || (mine_only_policy && wrow.mine != 1) {
+        continue
+      }
+      if q.key.length() > 0 && wrow.status == "need_human" {
+        key_needs_human += 1
+      }
+      let rtags = if bi < tags_by_row.length() { tags_by_row[bi] } else { [] }
+      let rpeople = if include_people && bi < people_by_row.length() { people_by_row[bi] } else { [] }
+      let i = start + local_i
+      let stations_before = stations.length()
+      let people_before = people.length()
+      let tags_before = tags.length()
+      let folders_before = folders.length()
+      let mut stations_add = 0
+      let st_ref = if include_stations {
+        let before_n = stations.length()
+        let idx = clp_intern_station(stations, station_idx, kr.station, station_briefs_by_addr)
+        if stations.length() > before_n {
+          stations_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_station_wire_bytes(stations[idx])
+        }
+        idx
+      } else {
+        -1
+      }
+      let mut people_add = 0
+      let p_refs : Array[Int] = []
+      if include_people {
+        for pid in rpeople {
+          let before_n = people.length()
+          let idx = clp2_intern_person(people, people_idx, pid, name_of)
+          if people.length() > before_n {
+            people_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(people[idx])
+          }
+          p_refs.push(idx)
+        }
+      }
+      let mut tags_add = 0
+      let t_refs : Array[Int] = []
+      for tg in rtags {
+        let before_n = tags.length()
+        let idx = clp_intern_tag(tags, tag_idx, tg)
+        if tags.length() > before_n {
+          tags_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_tag_wire_bytes(tags[idx])
+        }
+        t_refs.push(idx)
+      }
+      let mut folders_add = 0
+      let folder = if include_folders {
+        match wrow.folder {
+          Some(f) if f.length() > 0 => {
+            let before_n = folders.length()
+            if clp_intern_folder(folders, folder_idx, f, folder_names_by_id) {
+              if folders.length() > before_n {
+                folders_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_folder_wire_bytes(folders[before_n])
+              }
+              Some(f)
+            } else {
+              None
+            }
+          }
+          _ => None
+        }
+      } else {
+        None
+      }
+      let key_id = match wrow.session {
+        Some(s) if s.length() > 0 => s
+        _ => kr.id
+      }
+      let parent = clp_decode_parent(wrow.raw_parent, kr.station)
+      let title = if include_title {
+        if wrow.title.length() > 0 { Some(plugins_cut(wrow.title, CLP_TITLE_MAX_BYTES)) } else { None }
+      } else {
+        None
+      }
+      let entry = core_bus::TypedClpChat::{
+        k: kr.station + "/" + key_id,
+        s: st_ref,
+        st: wrow.status,
+        p: core_bus::Rows::of(p_refs),
+        t: core_bus::Rows::of(t_refs),
+        ca: kr.created_at,
+        at: kr.last_active,
+        parent,
+        u: kr.unread > 0,
+        m: wrow.mine == 1,
+        dm: if wrow.status == "need_human" { Some(dm_map.get(clp_decider_map_key(kr.station, kr.archived, kr.id)).unwrap_or(true)) } else { None },
+        pin: kr.pinned_at.is_some(),
+        f: folder,
+        title,
+      }
+      let chat_add = (if chats.length() > 0 { 1 } else { 0 }) + core_bus::clp_chat_wire_bytes(entry)
+      let probe_truncated = (i + 1) < total
+      let probe_cursor = if probe_truncated { Some(clp2_make_cursor(qfp, snap_ver, i + 1)) } else { None }
+      let probe_page_bytes = core_bus::clp_page_wire_bytes(core_bus::TypedClpPage::{
+        total,
+        truncated: probe_truncated,
+        cursor: probe_cursor,
+        reset: reset_opt,
+      })
+      if used_bytes + stations_add + people_add + tags_add + folders_add + chat_add + probe_page_bytes > max_bytes {
+        while stations.length() > stations_before {
+          match stations.pop() {
+            Some(_) => station_idx.remove(kr.station)
+            None => ()
+          }
+        }
+        while people.length() > people_before {
+          match people.pop() {
+            Some(p) => people_idx.remove(p.id)
+            None => ()
+          }
+        }
+        while tags.length() > tags_before {
+          match tags.pop() {
+            Some(tg) => tag_idx.remove(tg)
+            None => ()
+          }
+        }
+        while folders.length() > folders_before {
+          match folders.pop() {
+            Some(fd) => folder_idx.remove(fd.id)
+            None => ()
+          }
+        }
+        if chats.length() == 0 {
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+            code: "payload_too_large",
+            message: "chatListPluginData budget too small for one row",
+          }))
+        }
+        truncated = true
+        next_cursor = Some(clp2_make_cursor(qfp, snap_ver, i))
+        break
+      }
+      used_bytes += stations_add + people_add + tags_add + folders_add + chat_add
+      chats.push(entry)
+      landed_keys.push((kr.station, kr.archived, kr.id))
+      landed_meta.push((kr, wrow, rtags, rpeople, entry))
+      local_i += 1
+    }
+    if batch_mode > 0 && wire_buf_pos >= wire_buf.length() && !more_batches {
+      break
+    }
+  }
+  if !truncated && (start + local_i) < total {
+    truncated = true
+    next_cursor = Some(clp2_make_cursor(qfp, snap_ver, start + local_i))
+  }
+
+  let final_summary_opt : Option[core_bus::TypedClpSummary] = if q.key.length() > 0 {
+    match summary_opt {
+      Some(s) => Some(core_bus::TypedClpSummary::{ ..s, needsHuman: key_needs_human })
+      None => None
+    }
+  } else {
+    summary_opt
+  }
+  let page = core_bus::TypedClpPage::{ total, truncated, cursor: next_cursor, reset: reset_opt }
+  let wire_check = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of(stations.copy()),
+    people: core_bus::Rows::of(people.copy()),
+    tags: core_bus::Rows::of(tags.copy()),
+    folders: core_bus::Rows::of(folders.copy()),
+    chats: core_bus::Rows::of(chats.copy()),
+    page,
+    policy,
+    summary: final_summary_opt,
+    hostRows: None,
+    qfp: None,
+    snapVer: None,
+    rowCursors: None,
+    startOffset: None,
+    hostSearchApplied: None,
+  }
+  if clp_json_bytes(wire_check) > max_bytes {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "payload_too_large",
+      message: "chatListPluginData envelope exceeds maxBytes",
+    }))
+  }
+
+  // Phase 2: hydrate host-only display fields ONCE for the exact `M` landed rows (0 queries if M == 0).
+  let host_rows : Array[core_bus::TypedChatItem] = []
+  if landed_keys.length() > 0 {
+    let hydrated = match clp_hydrate_host_rows(self.db, landed_keys, include_title, include_people) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    for mi, item in landed_meta {
+      let (kr, wrow, rtags, rpeople, entry) = item
+      let hf = hydrated[mi]
+      let key_id = match wrow.session {
+        Some(s) if s.length() > 0 => s
+        _ => kr.id
+      }
+      let st_name = match station_names.get(kr.station) {
+        Some(nm) => nm
+        None => ""
+      }
+      let st_brief_opt = station_briefs_by_addr.get(kr.station)
+      let row_people : Array[core_bus::TypedPerson] = []
+      for pid in rpeople {
+        row_people.push(core_bus::TypedPerson::{
+          id: pid,
+          email: None,
+          shown: core_bus::TypedRowFace::{ name: name_of(pid), picture: None, mine: false },
+        })
+      }
+      let raw_title = if include_title { wrow.title } else { hf.title }
+      let stage_val = match entry.st {
+        "need_human" => Some("wait")
+        "working" => Some("working")
+        "waiting" => Some("waiting")
+        "watching" => Some("watching")
+        "done" => Some("done")
+        _ => None
+      }
+      host_rows.push(core_bus::TypedChatItem::{
+        ..core_bus::TypedChatItem::empty(kr.id, key_id, kr.station, st_name, raw_title, entry.u),
+        thread: hf.thread,
+        station_emoji: match st_brief_opt { Some(b) => b.emoji; None => None },
+        station_icon: match st_brief_opt { Some(b) => b.icon; None => None },
+        last: if hf.summary.length() > 0 || hf.last_seq.is_some() {
+          Some(core_bus::TypedRowMessage::{ seq: hf.last_seq.unwrap_or(0L), by: None, preview: hf.summary, ts: None, client_key: None })
+        } else {
+          None
+        },
+        state: hf.state,
+        state_lead: if hf.state_lead.length() > 0 { Some(hf.state_lead) } else { None },
+        tone: hf.tone,
+        pinned: Some(entry.pin),
+        archived: Some(kr.archived == 1),
+        stage: stage_val,
+        people: if row_people.length() > 0 { Some(core_bus::Rows::of(row_people)) } else { None },
+        people_text: if hf.people_text.length() > 0 { Some(hf.people_text) } else { None },
+        tags: if rtags.length() > 0 { Some(core_bus::Rows::of(rtags)) } else { None },
+        time: if hf.ago.length() > 0 {
+          Some(core_bus::TypedRowTime::{
+            last_active_at: Some(core_bus::TypedRowStamp::{ ago: hf.ago, full: hf.ago }),
+          })
+        } else {
+          None
+        },
+      })
+    }
+  }
+  let view = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of(stations),
+    people: core_bus::Rows::of(people),
+    tags: core_bus::Rows::of(tags),
+    folders: core_bus::Rows::of(folders),
+    chats: core_bus::Rows::of(chats),
+    page,
+    policy,
+    summary: final_summary_opt,
+    hostRows: Some(core_bus::Rows::of(host_rows)),
+    qfp: Some(qfp),
+    snapVer: Some(snap_ver),
+    rowCursors: None,
+    startOffset: Some(start),
+    hostSearchApplied: hs_applied,
+  }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(view)))
+}

@@ -3,7 +3,8 @@ import "ui"
 import "view"
 
 // A menu's title over its rows, drawn only where a heading of its own is not first (two headings one over the other
-// read as one more of them), still its name to a screen reader either way.
+// read as one more of them), still its name to a screen reader either way. In a sheet: a heading on its rows' line. A
+// name longer than its row: cut where it says least.
 
 ///|
 /// A window with a menu titled 远程 holding `items`, open.
@@ -50,5 +51,67 @@ test "a menu heading aligns with the leading edge of icon rows instead of indent
   }
   if !(hx < rx - 10.0) {
     panic("menu heading x=\{dmath::format_double_shortest(hx)} should align left of icon row text x=\{dmath::format_double_shortest(rx)}")
+  }
+}
+
+///|
+test "a menu heading in a sheet too: on the line its rows begin on, over their icons, in either look" {
+  for comma in [false, true] {
+    // (opened from low on the phone's window: from its upper half so short a menu is a popover)
+    let t = presenting_tester(phone, comma=comma, fn(_) {
+      menu([
+        Some(menu_item_of("浏览器", fn() { }, heading=true)),
+        Some(menu_item_of("打开浏览器", fn() { }, icon="web")),
+        Some(menu_item_of("打开终端", fn() { })),
+      ], from=Beside::At(200.0, 700.0, 20.0, 20.0), title="远程")
+    })
+    open_it(t)
+    if presented_how != [.AsSheet] { panic("comma \{comma}: the menu is no sheet") }
+    let x = fn(said : String) { match t.rect_of(said) { Some(r) => r.0, Option::None => panic("\{said} is not drawn, comma \{comma}") } }
+    let (heading, plain, led) = (x("浏览器"), x("打开终端"), x("打开浏览器"))
+    set_comma_look(false)
+    if !(heading == plain && led > plain + 20.0) {
+      panic("comma \{comma}: the heading at \{heading}, a row at \{plain}, one with an icon says its words at \{led}")
+    }
+  }
+}
+
+///|
+test "a menu's names longer than its row, in a sheet and beside what opened it: one that keeps its end is cut in its middle, any other in a sheet at its end; read out whole either way" {
+  for how in [(700.0, How::AsSheet, view::Role::Button), (100.0, How::AsPopover, view::Role::MenuItem)] {
+    for comma in [false, true] {
+      let (top, as_what, role) = how
+      let long = "a name far too long for a row of a menu on a phone, however small its words #"
+      let t = presenting_tester(phone, comma=comma, fn(_) {
+        menu([
+          Some(menu_item_of(long + "1", fn() { }, icon="folder")),
+          Some(menu_item_of(long + "2", fn() { }, icon="folder", keeps_end=true)),
+        ], from=Beside::At(200.0, top, 20.0, 20.0))
+      })
+      open_it(t)
+      let drawn = fn(name : String) { t.lines_of(name).join(" | ") }
+      let (cut, kept) = (drawn(long + "1"), drawn(long + "2"))
+      let read_out = t.query(role, label=long + "1") is Some(_) && t.query(role, label=long + "2") is Some(_)
+      set_comma_look(false)
+      if !(presented_how == [as_what] && read_out && kept.starts_with("a name") && kept.ends_with("#2") && kept.contains("…") && (as_what == .AsPopover || cut.starts_with("a name") && cut.ends_with("…"))) {
+        panic("\{top}, comma \{comma}: \{cut} and \{kept}, read out whole: \{read_out}")
+      }
+    }
+  }
+}
+
+///|
+test "a menu's name that keeps its end is whole where there is the room for it, in a sheet and beside what opened it" {
+  for top in [700.0, 100.0] {
+    for comma in [false, true] {
+      let name = "a name with the room for it #1"
+      let t = presenting_tester(phone, comma=comma, fn(_) {
+        menu([Some(menu_item_of(name, fn() { }, icon="folder", keeps_end=true))], from=Beside::At(200.0, top, 20.0, 20.0))
+      })
+      open_it(t)
+      let drawn = t.lines_of(name)
+      set_comma_look(false)
+      if drawn != [name] { panic("\{top}, comma \{comma}: " + drawn.join(" | ")) }
+    }
   }
 }

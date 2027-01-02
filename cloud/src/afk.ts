@@ -8,7 +8,7 @@ import {
   decodeBase64UrlStrict,
 } from "../../shared/pq-sig.ts";
 import { clock, digest, nowSeconds, readText } from "./auth";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 
 const MAX_JSON_BYTES = 64 * 1024;
 const MAX_JWT_CHARS = 16 * 1024;
@@ -30,7 +30,7 @@ function edgeCache(): Cache | undefined {
   }
 }
 
-function edgeCacheOrigin(env: Env): string | null {
+function edgeCacheOrigin(env: EnvBase): string | null {
   const raw = env.CANONICAL_ORIGIN?.trim() || env.PUBLIC_ORIGIN?.trim();
   if (!raw) return null;
   try {
@@ -41,13 +41,13 @@ function edgeCacheOrigin(env: Env): string | null {
   }
 }
 
-function discoveryCacheRequest(env: Env, issuer: string): Request | null {
+function discoveryCacheRequest(env: EnvBase, issuer: string): Request | null {
   const origin = edgeCacheOrigin(env);
   if (!origin) return null;
   return new Request(`${origin}/__internal/afk-oidc/discovery?issuer=${encodeURIComponent(issuer)}`, { method: "GET" });
 }
 
-function jwksCacheRequest(env: Env, jwksUri: URL): Request | null {
+function jwksCacheRequest(env: EnvBase, jwksUri: URL): Request | null {
   const origin = edgeCacheOrigin(env);
   if (!origin) return null;
   return new Request(`${origin}/__internal/afk-oidc/jwks?uri=${encodeURIComponent(jwksUri.href)}`, { method: "GET" });
@@ -105,18 +105,18 @@ async function writeEdgeCache(request: Request | null, text: string, cachedAt: n
   }
 }
 
-function afkConfig(env: Env) {
+function afkConfig(env: EnvBase) {
   const issuer = env.AFK_OIDC_ISSUER?.trim().replace(/\/+$/, "");
   const client = env.AFK_OIDC_CLIENT_ID?.trim();
   const secret = env.AFK_OIDC_CLIENT_SECRET?.trim();
   return issuer && client && secret ? { issuer, client, secret } : null;
 }
 
-export function afkConfigured(env: Env): boolean {
+export function afkConfigured(env: EnvBase): boolean {
   return afkConfig(env) !== null;
 }
 
-export function afkPrimary(env: Env): boolean {
+export function afkPrimary(env: EnvBase): boolean {
   if (!afkConfigured(env)) return false;
   const value = env.AFK_OIDC_PRIMARY?.trim().toLowerCase();
   return value === "1" || value === "true";
@@ -193,7 +193,7 @@ function parseJwksDoc(text: string): Map<string, Uint8Array> {
   return keys;
 }
 
-export async function afkProvider(env: Env): Promise<Provider> {
+export async function afkProvider(env: EnvBase): Promise<Provider> {
   const config = afkConfig(env);
   if (!config) throw new Error("afk_not_configured");
   const { issuer } = config;
@@ -231,7 +231,7 @@ export async function afkProvider(env: Env): Promise<Provider> {
   }
 }
 
-async function fetchAfkJwks(env: Env, jwksUri: URL): Promise<{ keys: Map<string, Uint8Array>; expires: number }> {
+async function fetchAfkJwks(env: EnvBase, jwksUri: URL): Promise<{ keys: Map<string, Uint8Array>; expires: number }> {
   const response = await fetch(jwksUri, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
   if (response.status !== 200) {
     void response.body?.cancel();
@@ -244,7 +244,7 @@ async function fetchAfkJwks(env: Env, jwksUri: URL): Promise<{ keys: Map<string,
   return { keys, expires: cachedAt + CACHE_TTL_MS };
 }
 
-async function loadAfkJwks(env: Env, cacheKey: string, jwksUri: URL, forceRefresh: boolean): Promise<Map<string, Uint8Array>> {
+async function loadAfkJwks(env: EnvBase, cacheKey: string, jwksUri: URL, forceRefresh: boolean): Promise<Map<string, Uint8Array>> {
   // Reuse an in-flight refresh before checking or writing cooldown so concurrent callbacks share one fetch.
   const existing = jwksInFlight.get(cacheKey);
   if (existing) return existing;
@@ -269,7 +269,7 @@ async function loadAfkJwks(env: Env, cacheKey: string, jwksUri: URL, forceRefres
   return promise;
 }
 
-async function lookupAfkKey(env: Env, issuer: string, jwksUri: URL, kid: string): Promise<Uint8Array> {
+async function lookupAfkKey(env: EnvBase, issuer: string, jwksUri: URL, kid: string): Promise<Uint8Array> {
   const cacheKey = `${issuer}\0${jwksUri.href}`;
   const now = clock.now();
   const current = jwksCaches.get(cacheKey);
@@ -318,7 +318,7 @@ async function lookupAfkKey(env: Env, issuer: string, jwksUri: URL, kid: string)
   return key;
 }
 
-export async function afkAuthorizeUrl(env: Env, state: string, verifier: string, nonce: string, origin: string, prompt?: "select_account"): Promise<string> {
+export async function afkAuthorizeUrl(env: EnvBase, state: string, verifier: string, nonce: string, origin: string, prompt?: "select_account"): Promise<string> {
   const url = new URL((await afkProvider(env)).authorization);
   for (const [k, v] of Object.entries({ client_id: afkConfig(env)!.client, redirect_uri: `${origin}/v1/auth/afk/callback`,
     response_type: "code", scope: "openid email profile", state, nonce, code_challenge_method: "S256", code_challenge: await digest(verifier) })) url.searchParams.set(k, v);
@@ -326,7 +326,7 @@ export async function afkAuthorizeUrl(env: Env, state: string, verifier: string,
   return url.href;
 }
 
-export async function afkIdentity(env: Env, code: string, verifier: string, nonce: string, origin: string) {
+export async function afkIdentity(env: EnvBase, code: string, verifier: string, nonce: string, origin: string) {
   const provider = await afkProvider(env);
   const { client, secret } = afkConfig(env)!;
   const response = await fetch(provider.token, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000),

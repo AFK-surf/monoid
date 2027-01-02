@@ -432,6 +432,59 @@ test "the chat's need with a finger's native bars, the list narrow: 忽略 under
 }
 
 ///|
+test "the chat's need in Comma's look: its bell on the first line of what is needed; 忽略 at the end of that line where the card has the room for both on one, else under what is needed, which goes across the card, at the card's end" {
+  let src = dec_src(signals::signal(Option::None), [])
+  let many = utf16::str_repeat("把新列表滑到底看一眼间距", 4)
+  for w in [390.0, 760.0] {
+    for scale in [1.0, 1.3] {
+      let view = signals::signal(dec_view(state=Some(sffixture::need_state), ask=Some(12.0)))
+      let t = dec_new_state(w, src, fn() { view.get() }, comma=true)
+      t.set_font_scale(scale)
+      // (`need` said: whether 忽略 is beside it)
+      let beside = fn(need : String) -> Bool {
+        view.set(dec_view(state=Some(("要你帮忙：" + need, "need", need)), ask=Some(12.0)))
+        t.run_for(ui::move_most_ms)
+        let at = "\{w} wide, words at \{scale}, \{need}"
+        let (wx, wy, ww, wh) = collections::opt_unwrap(t.rect_of(need))
+        let (dx, dy, dw, dh) = collections::opt_unwrap(t.rect_of("忽略"))
+        let lines = t.lines_of(need).length()
+        let first = wy + wh / lines.to_double() / 2.0
+        let bells = collections::arr_filter(t.shape_boxes(), fn(b) { b.3 > 0.0 && b.1 + b.3 <= wx && b.1 >= wx - 40.0 })
+        if bells.length() != 1 { panic("\{at}: \{bells.length()} bells") }
+        let bell = bells[0].2 + bells[0].4 / 2.0
+        if (bell - first).abs() > 1.0 { panic("\{at}: its bell at \{bell}, its first line at \{first}") }
+        if (dy + dh / 2.0 - first).abs() <= 1.0 {
+          if lines != 1 { panic("\{at}: on \{lines} lines beside 忽略") }
+          if dx < wx + ww { panic("\{at}: 忽略 from \{dx}, its words to \{wx + ww}") }
+          true
+        } else {
+          if dy < wy + wh { panic("\{at}: 忽略 at \{dy}, its words down to \{wy + wh}") }
+          if (wx + ww - dx - dw).abs() > 1.0 { panic("\{at}: its words across to \{wx + ww}, 忽略 to \{dx + dw}") }
+          false
+        }
+      }
+      let about = fn(what : String) { "\{w} wide, words at \{scale}: \{what}" }
+      if !beside(sffixture::need_state.2) { panic(about("忽略 not beside a few words")) }
+      (match dec_audit(t, about("beside")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      // (a letter more at a time till the two part: a Chinese one, then from the last of those the narrowest)
+      let mut n = 8
+      while n < 47 && beside(utf16::substr(many, end=n + 1)) { n += 1 }
+      if n == 47 { panic(about("忽略 beside any words")) }
+      let mut thin = utf16::substr(many, end=n)
+      while beside(thin + "i") { thin = thin + "i" }
+      (match dec_audit(t, about("under")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      if beside(sffixture::need_state_long.2) || t.lines_of(sffixture::need_state_long.2).length() < 2 { panic(about("words of several lines")) }
+      (match dec_audit(t, about("several lines")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      // (on lines of their own, however short)
+      if beside("请确认\n再回复") || t.lines_of("请确认\n再回复").length() != 2 { panic(about("words on two lines of their own")) }
+      (match dec_audit(t, about("two lines of their own")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "under a mouse: an option's row lit, 忽略 underlined in the text's ink, the need's 忽略 on its ground, the result's chevron in the ink" {
   let rows : Array[(String, sfbase::Message, String)] = [("an option", dec_msg("asked"), "先不换"), ("忽略 under options", dec_msg("asked"), "忽略"), ("the result", dec_msg("answered"), "你 选择了「一起换」")]
   for r in rows {
@@ -1626,4 +1679,31 @@ test "unknown card.type falls back to Asks::Unknown with header, update notice, 
   sf::presenters_reset()
   decision_reply_reset()
   rows_reset()
+}
+
+test "question_heading_without_index strips redundant matching leading question number" {
+  let cases = [
+    ("4. 定案后下一步希望我立刻做什么？", 4, "定案后下一步希望我立刻做什么？"),
+    ("4.下一步？", 4, "下一步？"),
+    ("4、定案后下一步希望我立刻做什么？", 4, "定案后下一步希望我立刻做什么？"),
+    ("4) Next step?", 4, "Next step?"),
+    ("4）下一步？", 4, "下一步？"),
+    ("4．下一步？", 4, "下一步？"),
+    ("  1. 复刻路线", 1, "复刻路线"),
+    ("1.5x scaling or 2x?", 1, "1.5x scaling or 2x?"),
+    ("2.0 migration plan?", 2, "2.0 migration plan?"),
+    ("3.14 vs 3.15?", 3, "3.14 vs 3.15?"),
+    ("1.foo bar", 1, "1.foo bar"),
+    ("1..bar", 1, "1..bar"),
+    ("2. Other question", 4, "2. Other question"),
+    ("2027. Roadmap", 2, "2027. Roadmap"),
+    ("4. ", 4, "4. "),
+    ("Plain question", 1, "Plain question"),
+  ]
+  for c in cases {
+    let got = question_heading_without_index(c.0, c.1)
+    if got != c.2 {
+      panic("question_heading_without_index(\{c.0}, \{c.1}) = \{got}, want \{c.2}")
+    }
+  }
 }

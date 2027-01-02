@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "invar_icons"
 import "settings"
 import "sf"
 import "sfbase"
@@ -575,8 +576,18 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   let mode_text = said(fn(c) { c.mode_text })
   let mode_short = said(fn(c) { if c.mode_short != "" { c.mode_short } else { c.mode_text } })
   let kind = said(fn(c) { c.kind })
-  let team = said(fn(c) { c.team.unwrap_or("") })
-  let teamed = signals::computed(fn(_) { match cv() { Some(c) => c.team is Some(_); Option::None => false } }, loc="src/sfpages/connects.pion@stillfail")
+  let team = said(fn(c) {
+    match c.team {
+      Some(t) => if t == "" && c.kind == "plugin" { c.place_text } else { t }
+      Option::None => if c.kind == "plugin" { c.place_text } else { "" }
+    }
+  })
+  let teamed = signals::computed(fn(_) {
+    match cv() {
+      Some(c) => c.team is Some(_) || (c.kind == "plugin" && c.place_text != "")
+      Option::None => false
+    }
+  }, loc="src/sfpages/connects.pion@stillfail")
   let image = signals::computed(fn(_) { match cv() { Some(c) => c.bot_image; Option::None => Option::None } }, loc="src/sfpages/connects.pion@stillfail")
   let presence = said(fn(c) { c.presence })
   // (its station down, as the stations up know it: said so in place of its own state, connect_takeover.pion)
@@ -769,11 +780,13 @@ fn cn_avatar_node(l : view::View, core : settings::Core, id : () -> String, name
 }
 
 ///|
-/// What a connect connects to (ConnectKindIcon), as `kind` says it now: Slack's mark, Feishu's, Group's or Comma's (one
-/// colour: in the page's ink).
+/// What a connect connects to (ConnectKindIcon), as `kind` says it now: Slack's mark, Feishu's, Group's, Comma's, or
+/// a plugin connect's `invar-ui` `IconStyle::Invar` plug glyph (one colour: in the page's ink).
 fn cn_kind_node(parent : view::View, kind : () -> String, size : Double) -> Unit {
-  parent.pick(fn() { if kind() == "feishu" || kind() == "comma" || kind() == "group" || kind() == "weixin" || kind() == "telegram" { kind() } else { "slack" } }, fn(p, k) {
-    if k == "comma" {
+  parent.pick(fn() { if kind() == "feishu" || kind() == "comma" || kind() == "group" || kind() == "weixin" || kind() == "telegram" || kind() == "plugin" { kind() } else { "slack" } }, fn(p, k) {
+    if k == "plugin" {
+      sf::invar_glyph_node(p, invar_icons::plug(), size, fn() { sf::theme().p.text }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+    } else if k == "comma" {
       sf::drawable_node(p, "comma", size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/connects.pion@stillfail") |> ignore
     } else {
       sf::drawable_node(p, k, size, loc="src/sfpages/connects.pion@stillfail") |> ignore

@@ -39,7 +39,8 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
   })
   core::auth_stale_message.v = fn() { sf::t("core-misc.auth.stale") }
   let retained = fn() { client.restart_accounts_retained() }
-  restart_retained_readers.push((src, retained))
+  retained_readers.push((src, retained))
+  retained_bump()
   sfbase::mask_vault_all.v = fn() { client.mask_scope(core::AuthScope::VaultAll) }
   sfbase::mask_global.v = fn() { client.mask_scope(core::AuthScope::Global) }
   client.keep(sfbase::topic_kept, most=fn() { sfbase::kept_most_by(true) })
@@ -54,7 +55,15 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
   // (a chat's messages handed typed beside its keyed list, each read directly as a Message as it shows: core::typed_views)
   sfbase::chat_typed_beside.v = core::typed_messages_beside
   fn() {
-    let mut i = restart_retained_readers.length(); while i > 0 { i -= 1; if physical_equal(restart_retained_readers[i].1, retained) { collections::arr_remove(restart_retained_readers, i) |> ignore } }
+    let n = retained_readers.length()
+    let mut i = n
+    while i > 0 {
+      i -= 1
+      if physical_equal(retained_readers[i].1, retained) {
+        collections::arr_remove(retained_readers, i) |> ignore
+      }
+    }
+    if retained_readers.length() != n { retained_bump() }
     unsub()
     unsub_delivered()
   }

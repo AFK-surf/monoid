@@ -117,10 +117,14 @@ pub fn model_name_segments_node(parent : view::View, full : () -> String, short 
 ///|
 /// Model name, effort and speed inside a `fits` row. Shortens the name and drops effort before speed.
 /// `nth`: its number in its chat (sfbase's Agent: 0 none), never dropped: all that tells it from another of its model.
-/// Falls back to `fallback_who` when `model_name == ""` (legacy fixtures/replays).
-pub fn model_agent_segments_static(parent : view::View, model_name : String, model_short : String, effort : String, fallback_who : String, look : () -> ui::TextStyle, nth? : Int, fast_text? : String, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
+/// Falls back to `fallback_who`, what the core calls it, when `model_name == ""` (the default model; legacy
+/// fixtures/replays).
+/// `gap`: how far apart `parent` lays out what it holds; a `·` stands as far after what it follows as what it leads stands
+/// after it (model_dot_gap), whatever that is.
+pub fn model_agent_segments_static(parent : view::View, model_name : String, model_short : String, effort : String, fallback_who : String, look : () -> ui::TextStyle, nth? : Int, fast_text? : String, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool, gap? : Double) -> Unit {
   let nth = match nth { Some(v) => v, None => 0 }
   let fast_text = match fast_text { Some(v) => v, None => "" }
+  let dot_in = model_dot_gap - gap.unwrap_or(6.0)
   let ink = match ink { Some(v) => v, None => Option::None }
   let drop_short = match drop_short { Some(v) => v, None => 1 }
   let drop_effort = match drop_effort { Some(v) => v, None => 2 }
@@ -142,6 +146,7 @@ pub fn model_agent_segments_static(parent : view::View, model_name : String, mod
         .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
         .drops(.Is(drop_effort), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .margin(.Is((dot_in, 0.0, 0.0, 0.0)), loc="src/sfpages/model_segments_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
@@ -158,9 +163,11 @@ pub fn model_agent_segments_static(parent : view::View, model_name : String, mod
       |> ignore
     }
   } else if fallback_who != "" {
+    // (the core says its effort by its id: in the words of its levels here too)
+    let who = if effort == "" { fallback_who } else { fallback_who.split(" · " + effort).join(" · " + effort_text(effort)) }
     parent.box(fn(w) {
       w
-      .words(.Is(fallback_who), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .words(.Is(who), loc="src/sfpages/model_segments_node.pion@stillfail")
       .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
       .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
       .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.pion@stillfail")
@@ -183,7 +190,8 @@ pub fn model_agent_segments_static(parent : view::View, model_name : String, mod
     parent.box(fn(speed) {
       speed
       .row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail")
-      .gap(.Is(4.0), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .gap(.Is(model_dot_gap), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .margin(.Is((dot_in, 0.0, 0.0, 0.0)), loc="src/sfpages/model_segments_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/model_segments_node.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
@@ -196,6 +204,10 @@ pub fn model_agent_segments_static(parent : view::View, model_name : String, mod
     |> ignore
   }
 }
+
+///|
+/// How far a `·` between two parts stands from the one before it: as far as the words it leads stand after it, a space.
+// moved to 00_init_order.pion: model_dot_gap
 
 ///|
 fn model_speed_icon(speed : String) -> String {
@@ -218,8 +230,8 @@ pub fn model_agent_segments_node(parent : view::View, model_name : () -> String,
   let cuts_last = match cuts_last { Some(v) => v, None => false }
 
   parent.pick(at_once=true, fn() { (model_name(), model_short(), effort(), fallback_who(), nth()) }, fn(slot, cur) {
-    slot.row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/model_segments_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_segments_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail")
+    slot.row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").gap(.Is(model_dot_gap), loc="src/sfpages/model_segments_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_segments_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
-    model_agent_segments_static(slot, cur.0, cur.1, cur.2, cur.3, look, nth=cur.4, ink=ink, drop_short=drop_short, drop_effort=drop_effort, drop_hide=drop_hide, cuts_last=cuts_last)
+    model_agent_segments_static(slot, cur.0, cur.1, cur.2, cur.3, look, nth=cur.4, ink=ink, drop_short=drop_short, drop_effort=drop_effort, drop_hide=drop_hide, cuts_last=cuts_last, gap=model_dot_gap)
   }, loc="src/sfpages/model_segments_node.pion@stillfail")
 }

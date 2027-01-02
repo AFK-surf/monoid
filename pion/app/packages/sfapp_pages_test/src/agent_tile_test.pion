@@ -55,7 +55,7 @@ test "a tablet's agent tile: a tap holds its card open, no history by the tap; t
   t.frame()
   t.run_for(sfpages::hover_open_ms)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
-  if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("a tap on the agent's tile holds its card") }
+  if !(t.find("Opus 5.5 · High") is Some(_)) { panic("a tap on the agent's tile holds its card") }
   if !(sfapptest::side_now(r).0.length() == 0) { panic("a tap on the agent's tile opens no history by itself") }
   let said = sfbase::tr("android-chat.history.title")
   let row = match collections::arr_filter(t.all(.Button), fn(b) { b.label == said && b.rect.1 + b.rect.3 <= y + 1.0 }) {
@@ -93,7 +93,7 @@ test "a tablet's decoupled station and agent pills: tapping station opens Statio
   t.release(x + w / 2.0, y + h / 2.0)
   t.frame()
   t.run_for(sfpages::hover_open_ms)
-  if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("holding tablet agent pill should open pure Agent card") }
+  if !(t.find("Opus 5.5 · High") is Some(_)) { panic("holding tablet agent pill should open pure Agent card") }
   if t.find("机器详情") is Some(_) { panic("holding tablet agent pill must not append Station card") }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   if !(sfapptest::side_now(r).0.length() == 0) { panic("assertion failed at agent_tile_test.mbt:65: a hold is no tap: no history opened") }

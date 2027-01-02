@@ -207,6 +207,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
     "pion/station-host/tests/e2e/launcher-no-node.test.ts",
+    "pion/station-host/tests/e2e/prev-pion-handover.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
     "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
@@ -546,6 +547,8 @@ def _is_host_token_pr_direct(path: str) -> bool:
 
 # The last release on Node, which the engines and rows_parity suites hand over from.
 LAST_NODE_RELEASE = "scripts/last-node-release.sh"
+# The previous stable pure-Pion release, which engines:prev-pion hands over from.
+LAST_PION_RELEASE = "scripts/last-pion-release.sh"
 
 HOST_ENGINES_DIRECT_PREFIXES = (
     "pion/station-host/host_sessions/src/move",
@@ -575,7 +578,7 @@ HOST_ENGINES_DIRECT_PREFIXES = (
 def _is_host_engines_pr_direct(path: str) -> bool:
     return (
         path in HOST_ENGINES_TESTS_EXACT
-        or path in ("station/test/child-processes.ts", LAST_NODE_RELEASE)
+        or path in ("station/test/child-processes.ts", LAST_NODE_RELEASE, LAST_PION_RELEASE)
         or _is_launcher_runtime(path)
         or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
     )
@@ -729,6 +732,8 @@ def plan_paths(
 
         if p.startswith("pion/station-test-harness/"):
             out["test_harness"] = True
+            if not is_test_source(p):
+                out["host_unit"] = True
             continue
 
         if p.startswith(SHELL_NATIVE_PREFIXES) or p in SHELL_NATIVE_EXACT:
@@ -765,6 +770,10 @@ def plan_paths(
         if p == LAST_NODE_RELEASE:
             out["host_engines"] = True
             out["host_rows_parity"] = True
+            continue
+
+        if p == LAST_PION_RELEASE:
+            out["host_engines"] = True
             continue
 
         if p == "scripts/acquire-pipeline-natives.sh":
@@ -1395,6 +1404,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
+    "scripts/last-pion-release.test.mjs",
     "scripts/lex.ts",
     "scripts/mac-feeds.sh",
     "scripts/macos-pion-cache-cas-merge.py",

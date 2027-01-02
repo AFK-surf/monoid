@@ -12,7 +12,7 @@ let SCHED_TASK_FIELDS : ImmArray[String] = ["requester"]
 let SCHED_ROUTE_FIELDS : ImmArray[String] = ["model","speed"]
 
 // What `handoff_request` names of a chat that goes to another station: always whether it is a connect's.
-let SCHED_HANDOFF_FIELDS : ImmArray[String] = ["source","connectId","channel","model","speed"]
+let SCHED_HANDOFF_FIELDS : ImmArray[String] = ["source","connectId","channel","requester","model","speed"]
 let SCHED_HANDOFF_ALWAYS : ImmArray[(String,ImmArray[String])] = [("source",["chat","connect"])]
 
 let SCHED_DAY_MS : Int64 = 86400000L

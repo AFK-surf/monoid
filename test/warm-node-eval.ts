@@ -8,7 +8,7 @@ import { join } from "node:path";
 // POSIX FIFOs (zero polling, zero timers, zero mocking of JS logic under test). Calls referencing `process.env`,
 // using other flags, or overlapping concurrently fall through transparently to the real Node binary.
 const SERVER_SOURCE = String.raw`
-import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { format } from "node:util";
@@ -24,23 +24,34 @@ class EvalExit {
   constructor(code) { this.code = code; }
 }
 
+// One request: how many arguments it has, the directory, the code, the arguments, each ended by a NUL. It is read until
+// it is whole, never to the pipe's end: macOS now and then does not tell a reader that the writer closed, and the two
+// then wait for each other for ever.
+function request() {
+  const fd = openSync(reqFifo, "r");
+  try {
+    let got = Buffer.alloc(0);
+    const chunk = Buffer.allocUnsafe(65536);
+    for (;;) {
+      const n = readSync(fd, chunk);
+      if (n === 0) return null;
+      got = Buffer.concat([got, chunk.subarray(0, n)]);
+      const fields = got.toString("utf8").split("\0");
+      if (fields.length > 3 + Number(fields[0])) return fields;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 let lastCwd = process.cwd();
 process.stdout.write("READY\n");
 
 for (;;) {
-  const fd = openSync(reqFifo, "r");
-  let raw;
-  try {
-    raw = readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
-  }
-  if (!raw || raw === "QUIT\0") break;
-  const parts = raw.split("\0");
-  if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
-  const cwd = parts[0] ?? lastCwd;
-  const code = parts[1] ?? "";
-  const args = parts.slice(2);
+  const fields = request();
+  if (!fields) break;
+  const [count, cwd, code] = fields;
+  const args = fields.slice(3, 3 + Number(count));
   let rc = 0;
   let out = "";
   let err = "";
@@ -125,7 +136,7 @@ export async function startWarmNodeEval(): Promise<WarmNodeEval> {
     shift 2
     [ "\${1:-}" != "--" ] || shift
     {
-      printf '%s\\0' "$PWD" "$_wn_code"
+      printf '%s\\0' "$#" "$PWD" "$_wn_code"
       for _wn_a in "$@"; do printf '%s\\0' "$_wn_a"; done
     } > "$WARM_NODE_DIR/req.fifo"
     IFS= read -r _wn_rc < "$WARM_NODE_DIR/ack.fifo" || _wn_rc=1

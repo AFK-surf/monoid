@@ -65,16 +65,18 @@ test "who is on a screen: each view's device and mode; a member lets one go or a
     let calls : Array[(String, codec::Json)] = []
     let base = sffixture::fixture("settings")
     let view = fn(id : String, name : String, control : Bool, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("device", codec::Json::String("still.fail 桌面版 · 书房")), ("ago", codec::Json::String("13 小时前")), ("control", (if control { codec::Json::True } else { codec::Json::False }))])
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("device", codec::Json::String("still.fail 桌面版 · 书房")), ("at", codec::Json::Number(0.0, Option::None)), ("ago", codec::Json::String("13 小时前")), ("control", (if control { codec::Json::True } else { codec::Json::False }))])
       more.each(fn(k, v) { m.set(k, v) })
       codec::Json::Object(m)
     }
     let may : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("may", codec::Json::True)])
-    let screen : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("views", codec::Json::Array([view("v1", "Willow", true, may), view("v2", "Bob", false, may), view("v3", "Agent「部署」", true, ({ let pairs : Array[(String, codec::Json)] = [("agent", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))]))]))
+    let screen : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String("")), ("views", codec::Json::Array([view("v1", "Willow", true, may), view("v2", "Bob", false, may), view("v3", "Agent「部署」", true, ({ let pairs : Array[(String, codec::Json)] = [("agent", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))]))]))
+    let screens_val = Some(settings::obj([("screens", codec::Json::Array([screen])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    let typed_screen = match sfbase::screens_view_of(screens_val) { Some(sv) => Some(sv.screens.items[0]), None => None }
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "screens" {
         sfbase::Topic::{
-          value: Some(settings::obj([("screens", codec::Json::Array([screen])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),),
+          value: screens_val,
           error: Option::None,
           version: 1,
         }
@@ -88,7 +90,7 @@ test "who is on a screen: each view's device and mode; a member lets one go or a
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       screen_views_node(p, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, "ws1/st1", fn() {
-        Some(screen)
+        typed_screen
       })
     }, w=w, h=500.0, platform=platform)
     if !(t.find("still.fail 桌面版 · 书房 · 控制中 · 13 小时前") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:105: \{dmath::format_double_shortest(w)} platform \{platform}") }
@@ -2574,7 +2576,7 @@ test "before its station answers, a row's × ends nothing and says what it waits
   let terms_ver : signals::Signal[Int] = signals::signal(-3)
   let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
-  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))]))
+  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String(""))]))]))]))
   let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)]))]))]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "screens" {
@@ -2604,7 +2606,6 @@ test "before its station answers, a row's × ends nothing and says what it waits
     closable: true,
     cwd: "/work/proj",
     watch: false,
-    last: true,
 
   }
   let tab_row : RemoteRow = RemoteRow::{
@@ -2623,7 +2624,6 @@ test "before its station answers, a row's × ends nothing and says what it waits
     closable: true,
     cwd: "",
     watch: false,
-    last: true,
 
   }
   for row in [term_row, tab_row] {
@@ -2632,11 +2632,6 @@ test "before its station answers, a row's × ends nothing and says what it waits
     if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" { panic(row.title + "'s × says what it waits for: " + sfbase::toast_words()) }
   }
   if calls.length() != 0 { panic("nothing ended before the station answers") }
-  sfbase::toast_later("")
-  remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  let shown = sfbase::RemoteTab::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_1", title: "", until_gone: false }).key()
-  if sfbase::remote_tabs_raw(src, "ws1").1 != shown || sfbase::toast_words() != "" { panic("the tab listed, shown at once") }
-  if collections::arr_any(calls, fn(c) { c.0 == "screen.openBrowser" }) { panic("no tab made") }
 
   // Fresh (1): closing rows sends terminal.end and screen.close normally.
   screens_ver.set(1)
@@ -2669,13 +2664,11 @@ test "a new tab of a station's browser is asked for only once the station answer
   } }
   let core = sfbase::settings_core(src, rig_workspace)
 
-  // (each way to one: the old page's list, its workbench, the station's page)
+  // (the station's page)
   let waits = fn() {
-    for press in [fn() { remote_open_station_browser_tab(src, "ws1", "ws1/st1") }, fn() { remote_new_browser_tab_workbench(src, "ws1", .Side, "ws1/st1") }, fn() { settings::open_station_browser(core, "ws1/st1") }] {
-      sfbase::toast_later("")
-      press()
-      if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" { panic("what it waits for is said: " + sfbase::toast_words()) }
-    }
+    sfbase::toast_later("")
+    settings::open_station_browser(core, "ws1/st1")
+    if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" { panic("what it waits for is said: " + sfbase::toast_words()) }
   }
 
   // 1. Unconfirmed empty subscription (version == 0, value == None): 0 writes, capabilities false.
@@ -2696,11 +2689,9 @@ test "a new tab of a station's browser is asked for only once the station answer
   // 3. Fresh (version >= 0) but browser/control disabled: 0 screen.openBrowser calls, who can let the person said.
   let readonly_screens : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([]))]))
   screens_state.set(sfbase::Topic::{ value: Some(readonly_screens), error: Option::None, version: 1 })
-  for press in [fn() { remote_open_station_browser_tab(src, "ws1", "ws1/st1") }, fn() { settings::open_station_browser(core, "ws1/st1") }] {
-    sfbase::toast_later("")
-    press()
-    if sfbase::toast_words() != "你没有 Willow 的远程权限，请联系工作区管理员" { panic("who can let the person is said: " + sfbase::toast_words()) }
-  }
+  sfbase::toast_later("")
+  settings::open_station_browser(core, "ws1/st1")
+  if sfbase::toast_words() != "你没有 Willow 的远程权限，请联系工作区管理员" { panic("who can let the person is said: " + sfbase::toast_words()) }
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2179") }
 
   // 4. Fresh (version >= 0) and capable: screen.openBrowser fires normally.
@@ -2713,69 +2704,13 @@ test "a new tab of a station's browser is asked for only once the station answer
 }
 
 ///|
-test "远程 as it was, a machine's ＋ and ⌘T by what the machine said last: a new terminal opens at once, a new browser tab says what it waits for and nothing is picked; let in to no terminal, neither offers one, ⌘T its browser" {
+test "remote_browser_view reports why a station has no browser or is view-only, and opens an existing tab when available" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
   let calls : Array[String] = []
   let base = sffixture::fixture("settings")
   let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
-  // (whether it answered in this run; whether the core may read its terminals: refused, `open` still says the person's role)
-  let answered = signals::signal(false)
-  let refused = signals::signal(false)
-  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: fn() { true }, topic_read: fn(name, params) {
-    let said = fn(more : Array[(String, codec::Json)]) {
-      let denied = name == "terminals" && refused.get()
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("known", flag(!denied)), ("confirmed", flag(answered.get() && !denied)), ("outdated", codec::Json::False), ("denied", flag(denied)), (name, codec::Json::Array([]))])
-      for x in more { m.set(x.0, x.1) }
-      sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: Option::None, version: 1 }
-    }
-    match name {
-      "screens" => said([("browser", codec::Json::True), ("control", codec::Json::True)])
-      "terminals" => said([("open", codec::Json::True)])
-      _ => (base.topic_read)(name, params)
-    }
-  }, call: fn(name, _, done) {
-    calls.push(name)
-    done(Ok(codec::Json::Null))
-  } }
-  let picked = signals::ref_new(0)
-  let front = fn() { sfbase::remote_tab_parse(sfbase::remote_tabs_raw(src, "ws1").1) }
-  let new_term = sf::t("web-pages.terminal.new")
-  let new_tab = sf::t("web-pages.remote.newBrowserTab")
-  // what its ＋ offers now; `words` of it chosen
-  let offers = fn(words : String) {
-    let out : Array[String] = []
-    for entry in remote_station_add_menu(src, "ws1", .Side, "ws1/st1", fn() { picked.v += 1 }) {
-      if entry is Some(item) {
-        out.push(item.label)
-        if item.label == words { (item.select)() }
-      }
-    }
-    out
-  }
-  sfbase::toast_later("")
-  if offers(new_tab) != [new_term, new_tab] { panic("both offered as said last") }
-  if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" || picked.v != 0 || front() is Some(_) || !calls.is_empty() { panic("a new browser tab says what it waits for: " + sfbase::toast_words()) }
-  sfbase::toast_later("")
-  offers(new_term) |> ignore
-  if !(front() is Some(sfbase::RemoteTab::Terminal(at)) && at.terminal == "new") || picked.v != 1 { panic("a new terminal opens at once") }
-  answered.set(true)
-  offers(new_tab) |> ignore
-  if !(front() is Some(sfbase::RemoteTab::Screen(at)) && at.screen.starts_with("browser:u_")) || picked.v != 2 || !calls.contains("screen.openBrowser") { panic("answered: a new tab") }
-  refused.set(true)
-  if offers("") != [new_tab] { panic("let in to no terminal: none offered") }
-  remote_new_tab(src, "ws1", "ws1/st1")
-  if !(front() is Some(sfbase::RemoteTab::Screen(_))) || sfbase::toast_words() != "" { panic("let in to no terminal: ⌘T opens its browser") }
-}
-
-///|
-test "远程 as it was, a machine's ＋ open as its answer comes: the new browser tab it offered, pressed, says why there is none and nothing is picked, as 打开浏览器 does; who may only look is offered no new one, the tab there a row, 打开浏览器 on it" {
-  sfbase::reset()
-  sf::set_words(sfbase::fill)
-  let calls : Array[String] = []
-  let base = sffixture::fixture("settings")
-  let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
-  let screen = fn(id : String, kind : String, title : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("kind", codec::Json::String(kind)), ("title", codec::Json::String(title)), ("userTab", flag(kind == "browser"))])) }
+  let screen = fn(id : String, kind : String, title : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("kind", codec::Json::String(kind)), ("title", codec::Json::String(title)), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String("")), ("userTab", flag(kind == "browser"))])) }
   // what it says of its screens, its display always among them
   let says = fn(confirmed : Bool, browser : Bool, control : Bool, tabs : Array[codec::Json]) {
     let all = [screen("desktop", "desktop", "Willow 的屏幕")]
@@ -2789,74 +2724,28 @@ test "远程 as it was, a machine's ＋ open as its answer comes: the new browse
     calls.push(name)
     done(Ok(codec::Json::Null))
   } }
-  let picked = signals::ref_new(0)
-  let menu = fn() { remote_station_add_menu(src, "ws1", .Side, "ws1/st1", fn() { picked.v += 1 }) }
   for x in [
     ("no browser there", says(true, false, true, []), "Willow 上没有可用的浏览器，装好 Chrome 后再试"),
     ("only to look", says(true, true, false, []), "你没有 Willow 的远程权限，请联系工作区管理员"),
   ] {
     let (what, answer, words) = x
-    screens.set(says(false, true, true, []))
-    let open = menu()
-    guard open.length() == 1 && open[0] is Some(item) && item.label == sf::t("web-pages.remote.newBrowserTab") else { panic(what + ": a new tab as said last") }
     screens.set(answer)
-    for press in [item.select, fn() { remote_browser_view(src, "ws1/st1") |> ignore }] {
-      sfbase::toast_later("")
-      press()
-      if sfbase::toast_words() != words { panic(what + ": " + sfbase::toast_words()) }
-    }
-    if picked.v != 0 || !calls.is_empty() || sfbase::remote_tabs_raw(src, "ws1").0.length() != 0 { panic(what + ": nothing picked, asked or opened") }
-    if !menu().is_empty() { panic(what + ": none offered as it opens again") }
+    sfbase::toast_later("")
+    remote_browser_view(src, "ws1/st1") |> ignore
+    if sfbase::toast_words() != words { panic(what + ": " + sfbase::toast_words()) }
+    if !calls.is_empty() { panic(what + ": nothing asked") }
   }
   screens.set(says(true, true, false, [screen("browser:u_1", "browser", "Docs")]))
-  if !menu().is_empty() { panic("only to look: no new tab offered") }
-  if !collections::arr_any(remote_rows_of(remote_lines(src, "ws1", false)), fn(r) { r.id == "browser:u_1" }) { panic("the tab there is a row") }
   sfbase::toast_later("")
   if !remote_browser_view(src, "ws1/st1") || !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_1") || sfbase::toast_words() != "" { panic("打开浏览器 on the tab there") }
   if !calls.is_empty() { panic("none asked for") }
 }
 
 ///|
-test "the workbench opens by itself only on a row its station confirmed; the keys that step through the list go to one said last" {
-  sfbase::reset()
-  let screens_ver : signals::Signal[Int] = signals::signal(-3)
-  let terms_ver : signals::Signal[Int] = signals::signal(-3)
-  let base = sffixture::fixture("settings")
-  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::False), ("control", codec::Json::False), ("screens", codec::Json::Array([]))]))
-  let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)]))]))]))
-  let stations_val : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Studio")), ("online", codec::Json::True)]))])
-  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: fn() { true }, topic_read: fn(name, params) {
-    if name == "screens" {
-      sfbase::Topic::{ value: Some(screens_val), error: Option::None, version: screens_ver.get() }
-    } else if name == "terminals" {
-      sfbase::Topic::{ value: Some(terms_val), error: Option::None, version: terms_ver.get() }
-    } else if name == "stations" {
-      sfbase::Topic::{ value: Some(stations_val), error: Option::None, version: 1 }
-    } else {
-      (base.topic_read)(name, params)
-    }
-  } }
-  let lines = remote_lines(src, "ws1", true)
-  if !(remote_rows_of(lines).length() == 1) { panic("assert_eq failed at station_page_wbtest.mbt:2229") }
-  // Said last alone (-3): nothing is shown by itself, a step opens the row as a press on it does.
-  if remote_front_in(src, "ws1", lines) is Some(_) { panic("nothing shown by itself before the station answers") }
-  if sfbase::remote_tabs_raw(src, "ws1").0.length() != 0 { panic("no tab yet") }
-  remote_row_step(src, "ws1", 1)
-  let (tabs, front) = sfbase::remote_tabs_raw(src, "ws1")
-  if tabs.length() != 1 || front != remote_row_tab(remote_rows_of(lines)[0]).key() { panic("a step opens the row: " + tabs.join("|")) }
-
-  // Its answer here (1), no tab open: the row is shown by itself.
-  sfbase::remote_tabs_reset()
-  terms_ver.set(1)
-  screens_ver.set(1)
-  if !(remote_front_in(src, "ws1", lines) is Some(_)) { panic("the first row shown by itself") }
-}
-
-///|
 test "remote_row_close re-verifies live target existence and capability at invocation time" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  let screens_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))])))
+  let screens_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String(""))]))]))])))
   let terms_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)]))]))])))
   let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
@@ -2888,7 +2777,6 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     closable: true,
     cwd: "/work/proj",
     watch: false,
-    last: true,
 
   }
   let tab_row : RemoteRow = RemoteRow::{
@@ -2907,7 +2795,6 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     closable: true,
     cwd: "",
     watch: false,
-    last: true,
 
   }
   // 1. Fresh but capability revoked (open: false / control: false): 0 write calls, each saying who can let the person in.
@@ -4692,15 +4579,9 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::group_node(p, fn(g) {
             software_list_node(g, core, "ws1/st1", fn() {
               match rows {
-                codec::Json::Array(xs) => {
-                  let out : Array[core_bus::TypedSoftwareVersion] = []
-                  for x in xs {
-                    match sfbase::software_version_from_json(x) {
-                      Some(v) => out.push(v)
-                      Option::None => panic("invalid software update fixture")
-                    }
-                  }
-                  out
+                codec::Json::Array(_) => match core_bus::view_read("stationPart updates", rows.stringify()) {
+                  Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(us))) => us.items.to_array()
+                  _ => panic("invalid software update fixture")
                 }
                 _ => []
               }

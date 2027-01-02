@@ -391,10 +391,13 @@ test "RPC station writes: software.channel, runtime.setEnabled, search.setPerson
   // 4. permissions.request
   t.click(.Button, label=sf::t("web-pages.stations.permissions.request"))
   t.run_for(ui::move_most_ms)
-  // 5. scheduling.setStation via labels fold -> Save
-  t.tap_text(sf::t("web-pages.labels.title"))
+  // 5. scheduling.setStation via header label pill -> keep tier: gpu & apply (or toggle & re-add)
+  t.click(.Button, label=sf::t("web-pages.labels.add"))
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label=sf::t("common.save"))
+  t.type_text("env=prod")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.labels.apply", args=[("n", "1")]))
   t.run_for(ui::move_most_ms)
   // 6. rig.setMode via head More menu
   t.click(.Button, label=sf::t("common.more"))
@@ -444,7 +447,7 @@ test "RPC station writes: software.channel, runtime.setEnabled, search.setPerson
 
   let ls = str_calls_named(calls, "scheduling.setStation")
   if ls.length() != 1 { panic("scheduling.setStation count=" + ls.length().to_string()) }
-  str_assert_obj("scheduling.setStation", ls[0], [("station", settings::str("ws1/st1")), ("scheduling", str_parse_app("{\"labels\":{\"tier\":\"gpu\"}}"))])
+  str_assert_obj("scheduling.setStation", ls[0], [("station", settings::str("ws1/st1")), ("scheduling", str_parse_app("{\"labels\":{\"tier\":\"gpu\",\"env\":\"prod\"}}"))])
 
   let nw = str_calls_named(nw_calls, "network.setCongestion")
   if nw.length() != 1 { panic("network.setCongestion count=" + nw.length().to_string()) }

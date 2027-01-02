@@ -130,6 +130,18 @@ fn clpt_eval(core : ClientCore, params : Array[(String, base_codec::Json)], with
   }
 }
 
+fn clpt_v2_eval(core : ClientCore, params : Array[(String, base_codec::Json)], with_meta~ : Bool = true) -> String {
+  let ps = params.copy()
+  let mut has_s = false
+  for p in ps {
+    if p.0 == "includeSummary" { has_s = true }
+  }
+  if !has_s {
+    ps.push(("includeSummary", base_codec::json_bool(true)))
+  }
+  clpt_eval(core, ps, with_meta=with_meta)
+}
+
 test "chat_list_plugin: enforces chats_mine_only regardless of query.scope" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)

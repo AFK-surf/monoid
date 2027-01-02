@@ -532,6 +532,8 @@ pub struct Db {
   mut file_commit_before_tc : Int64
   mut file_commit_before_cw : Int64
   mut file_commit_untracked : Bool
+  mut holds_write_lock : Bool
+  mut last_budget_preempted : Bool
 }
 
 pub fn Db::set_query_observer(
@@ -1251,6 +1253,8 @@ fn open_db(
     file_commit_before_tc: 0L,
     file_commit_before_cw: 0L,
     file_commit_untracked: false,
+    holds_write_lock: false,
+    last_budget_preempted: false,
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
   // every shared generation on each attach because it treats an unknown write target conservatively.
@@ -1272,7 +1276,11 @@ pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
   if self.sticky || self.stop_said() {
     return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
   }
+  let t0_us = clock_monotonic_us()
   let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_PASSIVE)
+  if is_sql_lock_code(res.rc) {
+    self.record_direct_lock_rc("wal_checkpoint", "PRAGMA wal_checkpoint(PASSIVE)", res.rc, t0_us)
+  }
   (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
@@ -1316,7 +1324,14 @@ pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
     fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
       self.with_tracked_wal_truncate(body)
     },
-    fn() -> sqlite_ffi::CheckpointResult { self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE) },
+    fn() -> sqlite_ffi::CheckpointResult {
+      let t0_us = clock_monotonic_us()
+      let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+      if is_sql_lock_code(res.rc) {
+        self.record_direct_lock_rc("wal_checkpoint", "PRAGMA wal_checkpoint(TRUNCATE)", res.rc, t0_us)
+      }
+      res
+    },
   )
 }
 
@@ -1385,6 +1400,12 @@ pub fn Db::attach_readonly_isolated(path : String, wait_ms : Int = 250) -> Resul
   db.isolated_shared_writes = true
   db.query_only = true
   Ok(db)
+}
+
+/// Opens an existing database strictly read-only (`OPEN_READONLY`), uncharged to the derived pool, with `query_only = ON`.
+pub fn Db::attach_readonly(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms, derived=false)?
+  match db.set_query_only(true) { Ok(_) => Ok(db); Err(e) => { db.close(); Err(e) } }
 }
 
 fn sqlite_uri_encode_path(path : String) -> String {
@@ -1705,6 +1726,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     file_commit_before_tc: 0L,
     file_commit_before_cw: 0L,
     file_commit_untracked: false,
+    holds_write_lock: false,
+    last_budget_preempted: false,
   }
 }
 
@@ -1773,6 +1796,7 @@ pub fn Db::close(self : Db) -> Unit {
 
 fn Db::close_inner(self : Db, brief : Bool, restore_no_ckpt : Bool) -> Unit {
   self.closed = true
+  self.clear_write_lock()
   self.query_only = false
   self.tx_notes_pending.clear()
   self.tx_notes_committed.clear()
@@ -2065,6 +2089,9 @@ pub unsafe fn Db::lock_waits_most(self : Db, ms : Int, word : Option[Ptr]) -> Bo
 pub fn Db::stop_said(self : Db) -> Bool {
   match self.stop_word { Some(w) => unsafe { stop_word_said(w) }; None => false }
 }
+
+/// Whether this connection currently has a stop word bound (`stop_on`).
+pub fn Db::has_stop_on(self : Db) -> Bool { self.stop_word.is_some() }
 
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
 pub fn table_use() -> (Int64, Int64, Int64, Int64) {
@@ -2561,15 +2588,20 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   let began = if off { -1L } else { ms0 / 2L }
   let strict = !off && (ms0 & 1L) == 1L
   let t0 = self.timing_t0(ms0)
+  let (exec_print, exec_entry) = self.print_for(sql)
+  self.note_holding_write_sql("exec", exec_print.text)
   let done = self.raw.exec(sql)
   if set_read_only && done is Ok(_) { self.query_only = true }
   let exec_err = match done { Ok(_) => 0; Err(e) => e.code }
+  let exec_lock = match done { Ok(_) => None; Err(e) => self.snapshot_lock_failure(e.code) }
   if snapshot {
     self.flush_shared_writes_with(done is Ok(_), err_code=exec_err)
   } else {
     self.schema_after_exec(sql, was_auto, done is Ok(_), err_code=exec_err, is_rb=is_rb, is_rb_to=is_rb_to, multi=multi)
   }
+  self.sync_write_lock("exec", exec_print.text, reads_only=false, failed=done is Err(_))
   let mut over : Option[String] = None
+  let mut exec_preempted = false
   if !off {
     // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
     let steps = if self.armed || strict { self.raw.budget_steps() } else { 0L }
@@ -2584,8 +2616,10 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     let failed_rc = match done { Ok(_) => 0; Err(e) => e.code }
     let ended = clock_monotonic_us()
     self.ended_us = ended
-    let (p, entry) = self.print_for(sql)
+    let p = exec_print
+    let entry = exec_entry
     let out = budget_stopped(failed_rc, by)
+    exec_preempted = out
     if out && self.armed {
       // (a write interrupted rolled its transaction back whole: nothing after it goes on as if it stood)
       self.sticky = true
@@ -2607,7 +2641,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     }
     Err(e) => {
       let msg = match over { Some(m) => m; None => self.errmsg() }
-      self.timing_finish("exec", sql, t0, -1, Some(msg))
+      self.timing_finish("exec", sql, t0, -1, Some(msg), lock_snap=exec_lock, preempted=exec_preempted, ms0=ms0)
       Err(SqlError::{ code: e.code, message: msg })
     }
   }
@@ -2618,9 +2652,15 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
 /// naming no table as a write to every one, and every cache of the process kept by them would be let go).
 fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
   self.setting(sql)?
+  let t0_us = if self.writer_key().is_some() { clock_monotonic_us() } else { -1L }
   match self.raw.exec(sql) {
     Ok(_) => Ok(())
-    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
+    Err(e) => {
+      if is_sql_lock_code(e.code) {
+        self.record_direct_lock_rc("exec", sql, e.code, t0_us)
+      }
+      Err(SqlError::{ code: e.code, message: self.errmsg() })
+    }
   }
 }
 
@@ -3089,17 +3129,22 @@ pub fn Db::run_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[I
   let kept = match self.prepared_args(sql, params) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       match self.observer {
         Some(obs) => obs(sql, sql_args_to_json(params), -1, 0)
         None => ()
       }
       self.meter_abort(ms0)
-      self.timing_finish("run", sql, t0, -1, Some(e.message))
+      self.timing_finish("run", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
   self.schema_note(sql, kept.reads_only)
+  if !kept.reads_only {
+    self.note_holding_write_sql("run", kept.print.text)
+  }
   let rc = kept.stmt.step()
+  let step_lock = self.snapshot_lock_failure(rc)
   let obs_vm = self.meter_done(kept, ms0, rc)
   let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
     Err(
@@ -3116,12 +3161,13 @@ pub fn Db::run_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[I
   let run_err = match outcome { Ok(_) => 0; Err(e) => e.code }
   reset_stmt(kept.stmt)
   self.flush_shared_writes_with(outcome is Ok(_), err_code=run_err)
+  self.sync_write_lock("run", kept.print.text, reads_only=kept.reads_only, failed=outcome is Err(_))
   match self.observer {
     Some(obs) => obs(sql, sql_args_to_json(params), 0, obs_vm)
     None => ()
   }
   let failed = match outcome { Ok(_) => None; Err(e) => Some(e.message) }
-  self.timing_finish("run", sql, t0, -1, failed)
+  self.timing_finish("run", sql, t0, -1, failed, lock_snap=step_lock, ms0=ms0)
   outcome
 }
 
@@ -3140,12 +3186,13 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
   let kept = match self.prepared_args(sql, params) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       match self.observer {
         Some(obs) => obs(sql, sql_args_to_json(params), -1, 0)
         None => ()
       }
       self.meter_abort(ms0)
-      self.timing_finish("all", sql, t0, -1, Some(e.message))
+      self.timing_finish("all", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
@@ -3153,6 +3200,9 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
     self.changed = self.changed + 1
   }
   self.schema_note(sql, kept.reads_only)
+  if !kept.reads_only {
+    self.note_holding_write_sql("all", kept.print.text)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
   let mut count = 0
@@ -3165,13 +3215,15 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
+      let step_lock = self.snapshot_lock_failure(rc)
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
       self.iter_depth = self.iter_depth - 1
       unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       self.flush_shared_writes_with(false, err_code=err.code)
-      self.timing_finish("all", sql, t0, -1, Some(err.message))
+      self.sync_write_lock("all", kept.print.text, reads_only=kept.reads_only, failed=true)
+      self.timing_finish("all", sql, t0, -1, Some(err.message), lock_snap=step_lock, ms0=ms0)
       return Err(err)
     }
   }
@@ -3180,6 +3232,7 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   self.flush_shared_writes()
+  self.sync_write_lock("all", kept.print.text, reads_only=kept.reads_only)
   match self.observer {
     Some(obs) => obs(sql, sql_args_to_json(params), count, obs_vm)
     None => ()
@@ -3206,19 +3259,24 @@ fn Db::run_with_profile_touch(self : Db, sql : String, params : Array[base_codec
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       match self.observer {
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
       self.meter_abort(ms0)
-      self.timing_finish("run", sql, t0, -1, Some(e.message))
+      self.timing_finish("run", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
   self.profile_status_touch = touch
   self.schema_note(sql, kept.reads_only)
   self.profile_status_touch = ProfileStatusTouch::All
+  if !kept.reads_only {
+    self.note_holding_write_sql("run", kept.print.text)
+  }
   let rc = kept.stmt.step()
+  let step_lock = self.snapshot_lock_failure(rc)
   let obs_vm = self.meter_done(kept, ms0, rc)
   let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
     Err(
@@ -3235,12 +3293,13 @@ fn Db::run_with_profile_touch(self : Db, sql : String, params : Array[base_codec
   let run_err = match outcome { Ok(_) => 0; Err(e) => e.code }
   reset_stmt(kept.stmt)
   self.flush_shared_writes_with(outcome is Ok(_), err_code=run_err)
+  self.sync_write_lock("run", kept.print.text, reads_only=kept.reads_only, failed=outcome is Err(_))
   match self.observer {
     Some(obs) => obs(sql, params, 0, obs_vm)
     None => ()
   }
   let failed = match outcome { Ok(_) => None; Err(e) => Some(e.message) }
-  self.timing_finish("run", sql, t0, -1, failed)
+  self.timing_finish("run", sql, t0, -1, failed, lock_snap=step_lock, ms0=ms0)
   outcome
 }
 
@@ -3682,12 +3741,13 @@ fn Db::all_timed(
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       match self.observer {
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
       self.meter_abort(ms0)
-      self.timing_finish(op, sql, t0, -1, Some(e.message))
+      self.timing_finish(op, sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
@@ -3695,6 +3755,9 @@ fn Db::all_timed(
     self.changed = self.changed + 1
   }
   self.schema_note(sql, kept.reads_only)
+  if !kept.reads_only {
+    self.note_holding_write_sql(op, kept.print.text)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Map[String, base_codec::Json]] = []
   let mut ncols = -1
@@ -3710,6 +3773,7 @@ fn Db::all_timed(
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
+      let step_lock = self.snapshot_lock_failure(rc)
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
       unsafe { sqlite_ffi::free_ptr(len_buf) }
@@ -3727,7 +3791,8 @@ fn Db::all_timed(
         self.note_outflow_returning_failed()
       }
       self.flush_shared_writes_with(false, err_code=err.code)
-      self.timing_finish(op, sql, t0, -1, Some(err.message))
+      self.sync_write_lock(op, kept.print.text, reads_only=kept.reads_only, failed=true)
+      self.timing_finish(op, sql, t0, -1, Some(err.message), lock_snap=step_lock, ms0=ms0)
       return Err(err)
     }
   }
@@ -3748,6 +3813,7 @@ fn Db::all_timed(
     self.note_outflow_returning_rows(rows, kept.names)
   }
   self.flush_shared_writes()
+  self.sync_write_lock(op, kept.print.text, reads_only=kept.reads_only)
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
@@ -3937,12 +4003,13 @@ pub fn Db::all_rows(
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       match self.observer {
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
       self.meter_abort(ms0)
-      self.timing_finish("all", sql, t0, -1, Some(e.message))
+      self.timing_finish("all", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
@@ -3950,6 +4017,9 @@ pub fn Db::all_rows(
     self.changed = self.changed + 1
   }
   self.schema_note(sql, kept.reads_only)
+  if !kept.reads_only {
+    self.note_holding_write_sql("all", kept.print.text)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[base_codec::Json]] = []
   let mut ncols = -1
@@ -3965,12 +4035,14 @@ pub fn Db::all_rows(
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
+      let step_lock = self.snapshot_lock_failure(rc)
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
       unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       self.flush_shared_writes_with(false, err_code=err.code)
-      self.timing_finish("all", sql, t0, -1, Some(err.message))
+      self.sync_write_lock("all", kept.print.text, reads_only=kept.reads_only, failed=true)
+      self.timing_finish("all", sql, t0, -1, Some(err.message), lock_snap=step_lock, ms0=ms0)
       return Err(err)
     }
   }
@@ -3978,6 +4050,7 @@ pub fn Db::all_rows(
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   self.flush_shared_writes()
+  self.sync_write_lock("all", kept.print.text, reads_only=kept.reads_only)
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
@@ -3998,12 +4071,13 @@ pub fn Db::all_ordered(
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       match self.observer {
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
       self.meter_abort(ms0)
-      self.timing_finish("all", sql, t0, -1, Some(e.message))
+      self.timing_finish("all", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
@@ -4011,6 +4085,9 @@ pub fn Db::all_ordered(
     self.changed = self.changed + 1
   }
   self.schema_note(sql, kept.reads_only)
+  if !kept.reads_only {
+    self.note_holding_write_sql("all", kept.print.text)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[(String, base_codec::Json)]] = []
   let mut ncols = -1
@@ -4038,12 +4115,14 @@ pub fn Db::all_ordered(
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
+      let step_lock = self.snapshot_lock_failure(rc)
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
       unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       self.flush_shared_writes_with(false, err_code=err.code)
-      self.timing_finish("all", sql, t0, -1, Some(err.message))
+      self.sync_write_lock("all", kept.print.text, reads_only=kept.reads_only, failed=true)
+      self.timing_finish("all", sql, t0, -1, Some(err.message), lock_snap=step_lock, ms0=ms0)
       return Err(err)
     }
   }
@@ -4051,6 +4130,7 @@ pub fn Db::all_ordered(
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   self.flush_shared_writes()
+  self.sync_write_lock("all", kept.print.text, reads_only=kept.reads_only)
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()

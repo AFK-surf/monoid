@@ -1,17 +1,19 @@
 // What the `notify` topic says beside its settings of old, 1:1 with `client/core-ts/src/attend.ts` and
 // `client/core-ts/src/presence.ts`: 临时免打扰 (`dndUntil`: nothing pops up, sounds or is answered shown to a push till
 // then, what comes kept all the same), whether a push to this device waits while its person is at a desktop or the web
-// (`suppressWhenActive`, said with its registration), the chats whose notifications are to be taken off (`withdraw`:
-// read, archived or put aside on any device), and this desktop or web app's word to the cloud that its person is here
-// (`POST /v1/presence`).
+// (`suppressWhenActive`, said with its registration), the notifications that are over (`withdraw`: what a chat says read,
+// what it asks answered, the chat archived or put aside, on any device), and this desktop or web app's word to the cloud that
+// its person is here (`POST /v1/presence`).
 
 import "base_codec"
 import "core_bus"
 import "present"
 import "protocol"
+import "session_state"
+import "views"
 
-/// How many chats' notifications taken off are said at once (`attend.ts` `WITHDRAW_KEPT`).
-let NOTIFY_WITHDRAW_KEPT : Int = 16
+/// How many notifications taken off are said at once: those of 16 chats (`attend.ts` `WITHDRAW_KEPT`), two each.
+let NOTIFY_WITHDRAW_KEPT : Int = 32
 /// How long a focus change settles before it is said, and how often a window in front says it again
 /// (`presence.ts` `PRESENCE_SETTLE_MS`, `PRESENCE_AGAIN_MS`).
 let PRESENCE_SETTLE_MS : Int = 1000
@@ -141,9 +143,10 @@ pub fn ClientCore::notify_with_rest_typed(self : ClientCore, v : core_bus::Typed
   }
 }
 
-/// `attend.ts` `withdrew`: a chat read, archived, dismissed or snoozed elsewhere: its base tag said for the app to
-/// take both of its notifications off, what shows of it now let go of.
-pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
+/// `attend.ts` `withdrew`: a chat read, archived, dismissed or snoozed elsewhere (`tag`, its own): both of its notifications
+/// said for the app to take off, what waits for a page of it let go of. Only `read`, what a page took of what its chat stands
+/// stopped by stays: its row will say when that is over (`notify_row_settled`).
+pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String, read~ : Bool = false) -> Unit {
   if tag == "" {
     return
   }
@@ -162,16 +165,21 @@ pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
   for s in shows {
     self.notices.show.push(s)
   }
+  self.notify_taken_off(if read && self.notices.given.get(urgent) is Some(s) && s.about > 0L { [tag] } else { [tag, urgent] })
+  // (the device's own core said it with what is taken off)
+  if removed_show && !self.answers_device() { self.push_topic_changes("notify") }
+}
+
+/// The notifications `tags` said for the app to take off.
+fn ClientCore::notify_taken_off(self : ClientCore, tags : Array[String]) -> Unit {
+  for tag in tags { self.notices.given.remove(tag) }
   // (the device's one list, kept by the core that answers the device: another account's core hands it there)
   if !self.answers_device() {
     match self.slot_peers {
       Some(p) => {
         for c in (p.cores)() {
           if !physical_equal(c, self) && c.answers_device() {
-            c.notify_withdrew(tag)
-            if removed_show {
-              self.push_topic_changes("notify")
-            }
+            c.notify_taken_off(tags)
             return
           }
         }
@@ -179,24 +187,122 @@ pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
       None => ()
     }
   }
-  let kept : Array[String] = []
-  for t in self.notify_rest.withdrawn {
-    if t != tag {
-      kept.push(t)
-    }
+  // (the latest NOTIFY_WITHDRAW_KEPT alone, the oldest let go. A tag said again stands again: the app takes off as many of
+  // the last as the count moved, and would else take one it took before, whose chat shows something new by now)
+  for tag in tags {
+    self.notify_rest.withdrawn.push(tag)
+    if self.notify_rest.withdrawn.length() > NOTIFY_WITHDRAW_KEPT { let _ = self.notify_rest.withdrawn.remove(0) }
+    self.notify_rest.withdraw_seq = self.notify_rest.withdraw_seq + 1L
   }
-  kept.push(tag)
-  // (the latest NOTIFY_WITHDRAW_KEPT alone, the oldest let go)
-  let from = if kept.length() > NOTIFY_WITHDRAW_KEPT { kept.length() - NOTIFY_WITHDRAW_KEPT } else { 0 }
-  self.notify_rest.withdrawn.clear()
-  for i in from..<kept.length() {
-    self.notify_rest.withdrawn.push(kept[i])
-  }
-  self.notify_rest.withdraw_seq = self.notify_rest.withdraw_seq + 1L
   self.push_topic_changes("notify")
 }
 
-/// `notices.ts` `withdrawn`: a row's change that takes its notifications off: read (no longer unread) or archived.
+/// A page took `s` to show. What its chat says was seen once that is read as far from here on. No read says so of what it asks
+/// or what went wrong: a card stands below the words after it, an agent asks of words read before, and one failing again the
+/// same way says it by the message it failed with before.
+fn ClientCore::notify_took(self : ClientCore, s : NotifyShown) -> Unit {
+  if self.device_app != "desktop" { return }
+  let until = match s.notice.seq {
+    Some(seq) if !s.notice.tag.ends_with("#urgent") => {
+      let read = self.notify_read_to(s.notice)
+      if read >= seq { read + 1L } else { seq }
+    }
+    _ => 0L
+  }
+  self.notices.given.set(s.notice.tag, NotifyShown::{ ..s, until })
+}
+
+/// How far the viewer has read the chat of notice `n`.
+fn ClientCore::notify_read_to(self : ClientCore, n : views::NoticeItemInput) -> Int64 {
+  match n.thread { Some(th) => views::viewer_read_of_i64(self.viewer_marks, n.station, th.to_string()).unwrap_or(0L); None => 0L }
+}
+
+/// `station`'s chat `thread` (any, where none is said) was read, here or on another device: what was seen by it is over. (A
+/// read tells no row, so `notice_row_withdrawn` never hears of it: `note_unread_cleared`.)
+fn ClientCore::notify_read_off(self : ClientCore, station : String, thread : Option[Int64] = None) -> Unit {
+  let seen : Array[String] = []
+  for tag in self.notices.given.keys() {
+    match self.notices.given.get(tag) {
+      Some(s) if s.until > 0L && s.notice.station == station && (thread is None || s.notice.thread == thread) &&
+      self.notify_read_to(s.notice) >= s.until => seen.push(tag)
+      _ => ()
+    }
+  }
+  if seen.length() > 0 { self.notify_taken_off(seen) }
+}
+
+/// The row of the chat of notice `n` as it is kept.
+fn ClientCore::notify_row_of(self : ClientCore, n : views::NoticeItemInput) -> Option[base_codec::Json] {
+  match views::chat_record_for_session(self.db, n.station, n.session) {
+    Some(r) => match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+    None => None
+  }
+}
+
+/// The message `ask` (a row's card, or what it asks in words) is in, 0 for none.
+fn notify_ask_seq(ask : Option[base_codec::Json]) -> Int64 {
+  match ask { Some(d) => j_opt_int64(d, "seq").unwrap_or(0L); None => 0L }
+}
+
+/// The message by which the chat of notice `n`, as it is noticed, stands stopped: its card's, the one it asks with in words (the
+/// notice names the chat's last), or the one that tells how an agent of it failed. 0 where it does not: what else went wrong (a
+/// command refused), or a failure that comes as its agent is tried again, goes as its row comes as read.
+fn ClientCore::notify_about(self : ClientCore, n : views::NoticeItemInput) -> Int64 {
+  match (n.kind, n.seq) {
+    ("wait", Some(seq)) => seq
+    ("block", _) => match self.notify_row_of(n) { Some(r) => notify_ask_seq(base_codec::json_get(r, "need")); None => 0L }
+    ("failed", Some(seq)) => match self.notify_row_of(n) { Some(r) if views::failure_told_by(r, seq.to_int()) => seq; _ => 0L }
+    _ => 0L
+  }
+}
+
+/// What stopped a chat is over by its row as it stands now, here or on another device: what it asks let go of; its card where
+/// the row names none as new (it names the newest that waits: one before that may wait still); what it asked in words, once
+/// the viewer wrote after it was noticed; and that, as its failure, once nothing of the chat asks, runs or failed. (Either
+/// leaves the row as its agent works again, by itself too, and may stand so still after.)
+fn ClientCore::notify_row_settled(self : ClientCore, station : String, row : Option[base_codec::Json], look : present::NoticesLook) -> Unit {
+  guard row is Some(r) else { return }
+  let s = match self.notices.given.get(present::notice_chat_tag(station + "/" + j_str(r, "id"), "wait")) {
+    Some(s) if s.about > 0L => s
+    _ => return
+  }
+  let asked = views::asked_of_row(r)
+  let over = if notify_ask_seq(asked) == s.about {
+    asked is Some(d) && j_bool(d, "dismissed")
+  } else if s.notice.kind == "wait" {
+    notify_ask_seq(views::card_of_row(r)) < s.about
+  } else {
+    let answered = s.notice.kind == "block" && present::notice_own_since(r, s.notice.seq.unwrap_or(0L), look)
+    asked is None && (answered || session_state::row_state(session_state::raw_sessions_of_row(r)) is None)
+  }
+  if over { self.notify_taken_off([s.notice.tag]) }
+}
+
+/// The key of the failure that notice `n` tells, by its chat's row (`views::failure_key_told`); "" for none.
+fn ClientCore::notify_failure_key(self : ClientCore, n : views::NoticeItemInput) -> String {
+  if n.kind != "failed" { return "" }
+  match (n.seq, self.notify_row_of(n)) { (Some(seq), Some(r)) => views::failure_key_told(n.station, r, seq.to_int()); _ => "" }
+}
+
+/// Whether that failure was let go of in the inbox, here or on another device.
+fn ClientCore::notify_failure_gone(self : ClientCore, n : views::NoticeItemInput) -> Bool {
+  let key = self.notify_failure_key(n)
+  key != "" && self.inbox_failure_dismissed(n.workspace, key)
+}
+
+/// What a workspace's inbox says of its failures changed (`moved`): one let go of there is over.
+fn ClientCore::notify_failures_off(self : ClientCore, moved : InboxMoved) -> Unit {
+  if self.notices.given.length() == 0 { return }
+  let gone : Array[String] = []
+  for chat in moved.failures_gone().keys() {
+    let tag = present::notice_chat_tag(chat, "failed")
+    if self.notices.given.get(tag) is Some(s) && self.notify_failure_gone(s.notice) { gone.push(tag) }
+  }
+  if gone.length() > 0 { self.notify_taken_off(gone) }
+}
+
+/// `notices.ts` `withdrawn`: a row's change that takes its notifications off: read (no longer unread), or gone from the list
+/// (the chat archived, or deleted).
 pub fn notice_row_withdrawn(before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Bool {
   match (before, after) {
     (Some(b), Some(a)) => {
@@ -206,8 +312,9 @@ pub fn notice_row_withdrawn(before : Option[base_codec::Json], after : Option[ba
           _ => false
         }
       }
-      (flag(b, "unread") && !flag(a, "unread")) || (!flag(b, "archived") && flag(a, "archived"))
+      flag(b, "unread") && !flag(a, "unread")
     }
+    (Some(_), None) => true
     _ => false
   }
 }

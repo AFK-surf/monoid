@@ -294,6 +294,8 @@ extern "C" fn stq_exec(db : Int64, sql : Ptr) -> Int
 extern "C" fn stq_changes(db : Int64) -> Int
 extern "C" fn stq_total_changes(db : Int64) -> Int64
 extern "C" fn stq_autocommit(db : Int64) -> Int
+extern "C" fn stq_extended_errcode(db : Int64) -> Int
+extern "C" fn stq_main_write_txn(db : Int64) -> Int
 extern "C" fn stq_backup(dst : Int64, src : Int64) -> Int
 extern "C" fn stq_wal_checkpoint(db : Int64, mode : Int, out_log : Ptr, out_ckpt : Ptr) -> Int
 extern "C" fn stq_wal_checkpoint_hard(
@@ -365,6 +367,7 @@ extern "C" fn stq_free(ptr : Ptr) -> Unit
 
 pub let SQLITE_OK : Int = 0
 pub let SQLITE_BUSY : Int = 5
+pub let SQLITE_LOCKED : Int = 6
 pub let SQLITE_INTERRUPT : Int = 9
 pub let SQLITE_MISUSE : Int = 21
 pub let ERR_DERIVED_POOL_LIMIT : Int = 1007
@@ -555,6 +558,19 @@ pub fn Db::total_changes(self : Db) -> Int64 {
 
 pub fn Db::autocommit(self : Db) -> Bool {
   unsafe { stq_autocommit(self.handle) } != 0
+}
+
+/// Last extended SQLite error code on this connection (`sqlite3_extended_errcode`), or `0` for an invalid/closed handle.
+/// Under desktop `-DSTQ_USE_SF_SQLITE3` builds, this falls back to the primary `sqlite3_errcode`.
+pub fn Db::extended_errcode(self : Db) -> Int {
+  unsafe { stq_extended_errcode(self.handle) }
+}
+
+/// Whether this connection currently holds a write transaction on the `"main"` schema
+/// (`sqlite3_txn_state(db, "main") == SQLITE_TXN_WRITE`). Returns `false` for invalid/closed handles
+/// and under desktop `-DSTQ_USE_SF_SQLITE3` builds.
+pub fn Db::in_main_write_txn(self : Db) -> Bool {
+  unsafe { stq_main_write_txn(self.handle) } != 0
 }
 
 /// Every page of `src`'s main database copied over this one's in one step (SQLite's backup): whole or, failing,

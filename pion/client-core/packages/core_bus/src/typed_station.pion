@@ -60,7 +60,7 @@ pub struct TypedAgentProcess {
   pub rss_mb : Option[Double]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedCounts {
   #json(default = 0L)
   pub sessions : Int64
@@ -92,15 +92,16 @@ pub struct TypedMcpServer {
   pub error : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedDriveRoot {
   pub path : String
   pub name : String
   pub state : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedDriveRoots {
+  #json(default = Rows::of([]))
   pub roots : Rows[TypedDriveRoot]
   pub anywhere : Option[Bool]
   pub home : Option[String]
@@ -247,7 +248,7 @@ pub struct TypedStationOverview {
   pub features : Rows[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedStationProblem {
   pub key : String
   #json(default = "")
@@ -291,7 +292,7 @@ pub impl Field for TypedProfileStateEntry {
   fn read_value(name : String, r : json::Reader) -> Result[TypedProfileStateEntry, json::DecodeError] { Ok(TypedProfileStateEntry::{ id: name, state: TypedProfileState::read_json(r)? }) }
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedSafeModeBlock {
   pub reason : String
@@ -300,7 +301,7 @@ pub struct TypedSafeModeBlock {
   pub can_update : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMeter {
   #json(default = "")
@@ -422,7 +423,7 @@ pub struct TypedHost {
   pub egress_text : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedStationWay {
   #json(default = "")
   pub path : String
@@ -576,7 +577,7 @@ pub fn typed_station_sanitize_kept(v : TypedStationView) -> TypedStationView {
   }
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedViewer {
   #json(default = "")
   pub via : String
@@ -588,14 +589,14 @@ pub struct TypedViewer {
   pub device : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedDiskRoom {
   pub free_bytes : Int64
   pub total_bytes : Int64
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedOverviewRow {
   pub viewer : Option[TypedViewer]
   pub counts : Option[TypedCounts]
@@ -604,7 +605,7 @@ pub struct TypedOverviewRow {
   pub features : Option[Rows[String]]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedStationRow {
   #json(default = "")

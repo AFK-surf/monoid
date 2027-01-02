@@ -23,13 +23,20 @@ fn cd_login(who : String) -> String {
   "{\"type\":\"login\",\"assignee\":\"" + who + "\",\"options\":[]}"
 }
 
-/// A request of the station's own, which takes its answer from `who` alone, and with "" from whoever may.
-fn cd_request(who : String) -> String {
-  "{\"type\":\"options\"," + (if who == "" { "" } else { "\"assignee\":\"" + who + "\"," }) + "\"options\":[],\"enroll\":{\"request\":\"e_1\",\"ws\":\"" + CH_WS + "\",\"name\":\"gpu-box\",\"mode\":\"tasks\",\"reason\":\"Build there\",\"person\":\"" + who + "\"}}"
+/// A request of the station's own, which takes its answer from `who` alone, and with "" from whoever may: for a `mode` but
+/// "tasks", owners and admins. `over`: nobody answered it in time.
+fn cd_request(who : String, mode~ : String = "tasks", over~ : Bool = false) -> String {
+  "{\"type\":\"options\"," + (if who == "" { "" } else { "\"assignee\":\"" + who + "\"," }) + "\"options\":[],\"enroll\":{\"request\":\"e_1\",\"ws\":\"" + CH_WS + "\",\"name\":\"gpu-box\",\"mode\":\"" + mode + "\",\"reason\":\"Build there\",\"person\":\"" + who + "\"" + (if over { ",\"outcome\":{\"status\":\"expired\"}" } else { "" }) + "}}"
 }
 
-/// The workspace's members: the viewer and Wu.
-let CD_MEMBERS : String = "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\"},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}]"
+/// A request to install a plugin, which owners and admins alone answer, and one to use a vault's item, which whoever has it may.
+let CD_PLUGIN : String = "{\"type\":\"plugin\",\"plugin\":{\"request\":\"pa_1\",\"ws\":\"" + CH_WS + "\",\"kind\":\"install\",\"pluginId\":\"dev.example.ask\",\"version\":\"1.2.0\",\"name\":\"Ask demo\",\"wasmSize\":524288,\"status\":\"pending\"}}"
+let CD_VAULT : String = "{\"type\":\"options\",\"options\":[],\"vault\":{\"request\":\"r1\",\"name\":\"gh\",\"reason\":\"deploy\",\"mode\":\"proxy\",\"hosts\":[\"api.github.com\"]}}"
+
+/// The workspace's members: the viewer, in `role` where its record says one, and Wu.
+fn cd_members(role : String) -> String {
+  "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\"" + (if role == "" { "" } else { ",\"role\":\"" + role + "\"" }) + "},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}]"
+}
 
 /// The page of a chat whose agent asks at its message 3, in words or with `card`, and has needed help since. `whose`: who
 /// made the chat and what leads it, as its station says; `decider`: who spoke last before an ask in words, as it says too;
@@ -38,7 +45,8 @@ let CD_MEMBERS : String = "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\
 /// `beyond`: so much was written since that the page does not reach the post, but where it is the one they read the post on
 /// (`reading`), which does not reach the chat's end; `over`: its card is over, so it asks in words;
 /// `finished`: an agent before it finished, and said what; `beside`: what one before it needs too, "" where it does not say;
-/// `author`: whose the post is. Its row with what only its menu reads, where `row`.
+/// `author`: whose the post is; `about`: the thread and the post the one asking says it stopped for, where it says; `role`:
+/// the viewer's in the workspace. Its row with what only its menu reads, where `row`.
 fn cd_page(
   whose : String,
   card : String = "",
@@ -53,20 +61,26 @@ fn cd_page(
   beside : Option[String] = None,
   decider : String = "",
   author : String = "k1",
+  about : Option[(Int, Int)] = None,
+  role : String = "",
   row : Bool = false,
   viewer : (String, String) = ("lin@example.com", "u-alice"),
 ) -> base_codec::Json {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
   let core = ch_core(rt, ChStation::new(), backing=Some(db))
-  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + CD_MEMBERS + "}"
+  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + (if role == "" { "owner" } else { role }) + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role) + "}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
   // (the account's own, but in this device's own space: no address, `local` its id)
   core.viewer_sub = viewer.1
   core.viewer_marks = views::ViewerMarks::{ ..core.viewer_marks, me: viewer.0, sub: viewer.1 }
   ch_overview(core, "st1", "{\"features\":[\"undismiss\"]}")
   let addr = ch_st("st1")
-  let first = #|{"key":"k1","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","startedAt":2,"endedAt":3,"outcome":"completed","declared":"block","ending":"need_help","need":"Try the new list"}}
+  let stopped = match about {
+    Some((thread, seq)) => ",\"about\":{\"thread\":" + thread.to_string() + ",\"seq\":" + seq.to_string() + ",\"ts\":\"9." + (1000000 + seq).to_string().slice(1, 7) + "\"}"
+    None => ""
+  }
+  let first = "{\"key\":\"k1\",\"runtime\":\"claude\",\"profile\":\"p1\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\",\"startedAt\":2,\"endedAt\":3,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"Try the new list\"" + stopped + "}}"
   let second = #|{"key":"k2","runtime":"claude","profile":"p2","process":"running","pending":0,"lastTurn":{"id":"t2","kind":"input","startedAt":2}}
   let done = #|{"key":"k0","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t0","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"final","ending":"all_done","need":"Sent the old list"}}
   let other = "{\"key\":\"k3\",\"runtime\":\"claude\",\"profile\":\"p1\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t3\",\"kind\":\"input\",\"startedAt\":1,\"endedAt\":2,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"" + beside.unwrap_or("") + "\"}}"
@@ -217,6 +231,10 @@ test "chat decider: once its card is over, the ask in words is let go of and tak
     ("asked still, another at work, its post read: the bell leads to the end of the chat", cd_page(CD_LIN, card=CD_OPTIONS, over=true, working=true, beyond=true, reading=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell true | mine true | post - | 待你决策"),
     ("let go of, another at work", cd_page(CD_LIN, card=CD_OPTIONS, over=true, let_go=true, working=true), "dismissed | 已忽略：Try the new list | end - | back 3 | bell - | mine - | post - | 待你决策"),
     ("a colleague's, another at work", cd_page(CD_WU, card=CD_OPTIONS, over=true, working=true), "- | - | end - | back - | bell - | mine false | post - | 待 Wu 决策, another"),
+    ("a request nobody answered in time", cd_page(CD_LIN, card=cd_request("", over=true), over=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | 待你决策"),
+    ("the same, its post read: the bell leads to the end of the chat", cd_page(CD_LIN, card=cd_request("", over=true), over=true, beyond=true, reading=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell true | mine true | post - | 待你决策"),
+    ("a colleague's request nobody answered in time, its post read", cd_page(CD_WU, card=cd_request("", over=true), over=true, beyond=true, reading=true), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策"),
+    ("a request nobody answered in time, the chat still said to wait on it", cd_page(CD_LIN, card=cd_request("", over=true)), "need | 需要你处理：Try the new list | end - | back - | bell - | mine - | post - | 待你决策"),
   ]
   let wrong : Array[String] = []
   for c in cases {
@@ -228,6 +246,7 @@ test "chat decider: once its card is over, the ask in words is let go of and tak
 
 test "chat decider: what is asked is what the agent asking needs, never what another needs or finished, else the post's own words" {
   let (need, wait) = ("need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -", "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | ")
+  let card = " | end - | back 3 | bell - | mine true | post asked | 待你决策"
   let colour = Some("Pick a colour")
   let cases : Array[(String, base_codec::Json, String, String)] = [
     ("their own, another finished", cd_page(CD_LIN, finished=true), need, "Try the new list"),
@@ -241,13 +260,138 @@ test "chat decider: what is asked is what the agent asking needs, never what ano
     ("a post of none of them, one needs help", cd_page(CD_LIN, author="k9"), need, "Try the new list"),
     ("a post of none of them, two need help", cd_page(CD_LIN, beside=colour, author="k9"), "need | 需要你处理：Is the new list right? | end 3 | back 3 | bell - | mine true | post - | -", "Is the new list right?"),
     ("the same, let go of", cd_page(CD_LIN, beside=colour, author="k9", let_go=true), "dismissed | 已忽略：Is the new list right? | end - | back 3 | bell - | mine - | post - | -", "-"),
-    ("a card of none of them, two need help", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour, author="k9"), "need | 需要你处理：Pick a colour | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
-    ("the same, one not saying what it needs", cd_page(CD_LIN, card=CD_OPTIONS, beside=Some(""), author="k9"), "need | 需要你处理 | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
+    ("a card of theirs, another needs help before its agent", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour), "need | 需要你处理：Try the new list" + card, "Try the new list"),
+    ("a card of none of them, two need help", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour, author="k9"), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
+    ("the same, one not saying what it needs", cd_page(CD_LIN, card=CD_OPTIONS, beside=Some(""), author="k9"), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
+    ("a card of theirs, its agent not saying what it needs, another does", cd_page(CD_LIN, card=CD_OPTIONS, beside=Some(""), author="k3"), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
+    ("a colleague's card of one who is not here, another needs help", cd_page(CD_WU, card=CD_OPTIONS, author="k9"), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
+    ("a request of theirs, its agent stopped for it", cd_page(CD_LIN, card=cd_request("lin@example.com"), about=Some((7, 3))), "need | 需要你处理：Try the new list" + card, "Try the new list"),
+    ("a request of theirs, its agent stopped for another post", cd_page(CD_LIN, card=cd_request("lin@example.com"), about=Some((7, 5))), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
+    ("a request for a colleague, its agent stopped for it", cd_page(CD_LIN, card=cd_request("wu@example.com"), about=Some((7, 3))), wait + "待 Wu 决策, another", "Try the new list"),
+    ("a request for a colleague, its agent stopped for another post", cd_page(CD_LIN, card=cd_request("wu@example.com"), about=Some((7, 5))), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
+    ("a request for a colleague, its agent stopped for a post elsewhere", cd_page(CD_LIN, card=cd_request("wu@example.com"), about=Some((8, 3))), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
+    ("in words, its agent stopped for another post", cd_page(CD_WU, about=Some((7, 2))), wait + "-", "Try the new list"),
   ]
   let wrong : Array[String] = []
   for c in cases {
     let (got, text) = (cd_said(c.1), cd_asks(c.1))
     if got != c.2 || text != c.3 { wrong.push(c.0 + ": " + got + " / " + text) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "chat decider: a request owners and admins alone decide is theirs and who began the chat's, no other member's" {
+  let wait = "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策"
+  let card = "need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | "
+  let admins = "wait | 等管理员处理：Try the new list | end - | back - | bell - | mine false | post - | 尚未指定决策人"
+  let full = cd_request("", mode="full")
+  let cases : Array[(String, base_codec::Json, String)] = [
+    ("a station's, to a member", cd_page(CD_WU, card=full, role="member"), wait),
+    ("a station's, to one who only looks", cd_page(CD_WU, card=full, role="viewer"), wait),
+    ("a station's, to a member known by their address alone", cd_page(CD_WU, card=full, role="member", viewer=("lin@example.com", "")), wait),
+    ("a station's, to an admin", cd_page(CD_WU, card=full, role="admin"), card + "待 Wu 决策"),
+    ("a station's, to an owner", cd_page(CD_WU, card=full, role="owner"), card + "待 Wu 决策"),
+    ("a station's, the viewer's part not known", cd_page(CD_WU, card=full), card + "待 Wu 决策"),
+    ("a station's, to a member who began the chat", cd_page(CD_LIN, card=full, role="member"), card + "待你决策"),
+    ("a station's that names a member", cd_page(CD_WU, card=cd_request("lin@example.com", mode="full"), role="member"), card + "待你决策"),
+    ("a plugin's, to a member", cd_page(CD_WU, card=CD_PLUGIN, role="member"), wait),
+    ("a plugin's, to an admin", cd_page(CD_WU, card=CD_PLUGIN, role="admin"), card + "待 Wu 决策"),
+    ("one for tasks alone, to a member", cd_page(CD_WU, card=cd_request(""), role="member"), card + "待 Wu 决策"),
+    ("a vault's, to a member", cd_page(CD_WU, card=CD_VAULT, role="member"), card + "待 Wu 决策"),
+    ("a station's let go of, to a member", cd_page(CD_WU, card=full, role="member", let_go=true), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine - | post - | 待 Wu 决策"),
+    ("a station's in a chat nobody is known to have begun, to a member", cd_page("", card=full, role="member"), admins),
+    ("a plugin's in one, to a member", cd_page("", card=CD_PLUGIN, role="member"), admins),
+    ("a plugin's in one, to an admin", cd_page("", card=CD_PLUGIN, role="admin"), card + "尚未指定决策人"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cd_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "chat decider: a view lists a chat that waits as whose its record says, of what owners and admins alone answer too" {
+  let (core, st) = astra_setup_core(effect::Runtime::new(), "chat-decider-view")
+  let asks : Array[(String, String)] = [
+    ("a plugin's", CD_PLUGIN),
+    ("a plugin's that names them", CD_PLUGIN.replace("\"type\":\"plugin\"", "\"type\":\"plugin\",\"assignee\":\"lin@example.com\"")),
+    ("a station's", cd_request("", mode="full")),
+    ("a station's that names a colleague", cd_request("wu@example.com", mode="full")),
+    ("one for tasks alone", cd_request("")),
+    ("a vault's", CD_VAULT),
+    ("a card", CD_OPTIONS),
+  ]
+  let keys : Array[(String, Int, String)] = []
+  let rows : Array[base_codec::Json] = []
+  for whose in [("their chat", CD_LIN), ("a colleague's", CD_WU), ("one from Telegram", CD_TELEGRAM), ("nobody's", "\"mine\":false")] {
+    for ask in asks {
+      for at in ["card", "decision"] {
+        let (id, said) = (ask.0 + ", " + at + ", in " + whose.0, whose.1 + ",\"" + at + "\":{\"seq\":3,\"card\":" + ask.1 + "}")
+        astra_seed_need(core, st, id, 100L, 500L, 0, said)
+        keys.push((st, 0, id))
+        rows.push(nr_json("{" + said + "}"))
+      }
+    }
+  }
+  let me = core.viewer_marks.me_json()
+  let wrong : Array[String] = []
+  for role in ["owner", "admin", "member", "viewer", ""] {
+    let members = views::Members::of(match nr_json(cd_members(role)) { base_codec::Json::Arr(list) => list; _ => [] })
+    let listed : Map[String, Bool] = Map::new()
+    pcb_ok(clp_fetch_decider_map(core.db, keys, me, fn() { members }, listed)) |> ignore
+    for i, key in keys {
+      let theirs = views::asks_viewer(rows[i], me, fn() { members })
+      if listed.get(clp_decider_map_key(key.0, key.1, key.2)) != Some(theirs) { wrong.push(key.2 + ", to " + role + ": not " + theirs.to_string()) }
+    }
+    let managed = listed.get(clp_decider_map_key(st, 0, "a plugin's, card, in a colleague's"))
+    if managed != Some(role != "member" && role != "viewer") { wrong.push("a plugin's, to " + role + ": " + managed.unwrap_or(false).to_string()) }
+  }
+  core.stop()
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+/// The next of a view's pages of the chats that wait on the viewer, a chat a page: its chat, of how many, whether the list
+/// began anew, and where it goes on.
+fn cd_next(core : ClientCore, from : Option[String]) -> (String, Option[String]) {
+  let at = match from { Some(cursor) => ",\"cursor\":\"" + cursor + "\""; None => "" }
+  let v = r18_clp_view(core, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"me\",\"limit\":1" + at + "}")
+  (r18_clp_ids(v) + " of " + v.page.total.to_string() + (if v.page.reset == Some(true) { ", anew" } else { "" }), v.page.cursor)
+}
+
+test "chat decider: a view's next page begins the list anew once whom a chat waits on is read otherwise, so none is passed over" {
+  let alone = "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"}]"
+  let lin = "lin@example.com"
+  let cases : Array[(String, String, String, String, String)] = [
+    ("a plugin's, as their role is read", CD_WU + ",\"card\":{\"seq\":3,\"card\":" + CD_PLUGIN + "}", cd_members(""), cd_members("member"), lin),
+    ("a station's, as their role is read", CD_WU + ",\"card\":{\"seq\":3,\"card\":" + cd_request("", mode="full") + "}", cd_members(""), cd_members("member"), lin),
+    ("a card's, as who it names is read", CD_LIN + ",\"card\":{\"seq\":3,\"card\":" + CD_OPTIONS.replace("\"type\":\"options\"", "\"type\":\"options\",\"assignee\":\"wu@example.com\"") + "}", alone, cd_members("member"), lin),
+    ("a plugin's in a chat they began, as their address is another", CD_LIN + ",\"card\":{\"seq\":3,\"card\":" + CD_PLUGIN + "}", cd_members("member"), cd_members("member"), "lin.new@example.com"),
+  ]
+  let wrong : Array[String] = []
+  for i, c in cases {
+    let (core, st) = astra_setup_core(effect::Runtime::new(), "chat-decider-pages-" + i.to_string())
+    let read = fn(members : String) {
+      let said = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":" + members + "}"
+      pcb_ok(core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(said), base_codec::json_int64(2000L)])) |> ignore
+    }
+    let anyones = "\"card\":{\"seq\":3,\"card\":" + CD_OPTIONS + "}"
+    core.set_viewer(lin, sub="u-alice")
+    read(c.2)
+    astra_seed_need(core, st, "other", 100L, 900L, 0, c.1)
+    astra_seed_need(core, st, "first", 100L, 800L, 1, anyones)
+    astra_seed_need(core, st, "second", 100L, 700L, 1, anyones)
+    // (the tables a view reads its chats of: a list goes on by its cursor once they are made)
+    clpt_make_ready(core)
+    let begun = cd_next(core, None)
+    let same = cd_next(core, begun.1)
+    read(c.3)
+    core.set_viewer(c.4, sub="u-alice")
+    let anew = cd_next(core, begun.1)
+    let last = cd_next(core, anew.1)
+    let got = [begun.0, same.0, anew.0, last.0].join("; ")
+    if got != "other of 3; first of 3; first of 2, anew; second of 2" || last.1 is Some(_) { wrong.push(c.0 + ": " + got) }
+    core.stop()
   }
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }

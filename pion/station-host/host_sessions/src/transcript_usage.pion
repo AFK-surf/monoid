@@ -678,37 +678,42 @@ fn UsageCounter::sweep_once(
 }
 
 /// `timed_wake`: the wake's wait with a deadline, the channel's own unless given.
-fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, timed_wake~ : Option[(Int64) -> Result[Option[Bool], Unit]] = None) -> Unit {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
-    Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
-  }
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, timed_wake~ : Option[(Int64) -> Result[Option[Bool], Unit]] = None, on_wait~ : Option[Channel[Bool]] = None) -> Unit {
   let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
     if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
     host_shim::shell_call(usage_shell_id, op, raw, payload)
     match self.done.recv() { Some(d) => Ok(host_shim::ShellDone::{ id: usage_shell_id, error: d.error, json: d.json, bytes: match d.bytes { Some(b) => base_codec::base64_decode(b); None => None } }); None => Err(builders_core::shell_error("station stopping")) }
   }), stopped=fn() -> Bool { host_runtime::cancelled(stop) })
-  let counter = builders_usage::Counter::new(client, db, "/")
-  // (the writer's lock left free a moment between two transactions the counter split; not once the station stops)
-  counter.pace = builders_usage::TxPace::{ ..counter.pace, on_yield: fn() -> Unit { if !host_runtime::cancelled(stop) { sleep_ms(w, builders_usage::USAGE_TX_YIELD_MS) } } }
+  let mut db_opt : Option[(sql_db::Db, builders_usage::Counter)] = None
   let held : Array[readops_core::ReaderState] = []
-  // (the positions it keeps between passes, told for `stillfail heap` after each)
   let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
-  // (the first pass over every session failed: the next pass is over every one again)
   let mut all_again = false
-  // (its opening read the schema: let go of should no work come)
   let mut trimmed_idle = false
   while !host_runtime::cancelled(stop) {
+    match on_wait { Some(ch) => { let _ = ch.try_send(true) }; None => () }
     let (got, idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
       fn(ms : Int64) -> Result[Option[Bool], Unit] { match timed_wake { Some(f) => f(ms); None => self.wake.recv_timeout(ms) } },
-      on_idle=fn() -> Unit { held.clear(); db.rest() },
+      on_idle=fn() -> Unit { held.clear(); match db_opt { Some((d, _)) => d.rest(); None => () } },
     )
     trimmed_idle = idle
     if got.is_none() || host_runtime::cancelled(stop) { break }
     self.clear_wake()
+    let (db, counter) = match db_opt {
+      Some(pair) => pair
+      None => match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+        Ok(d) => {
+          let _ = d.set_writer_wal_pragmas()
+          let c = builders_usage::Counter::new(client, d, "/")
+          c.pace = builders_usage::TxPace::{ ..c.pace, on_yield: fn() -> Unit { if !host_runtime::cancelled(stop) { sleep_ms(w, builders_usage::USAGE_TX_YIELD_MS) } } }
+          db_opt = Some((d, c))
+          (d, c)
+        }
+        Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
+      }
+    }
     let (keys, batch) = self.pending.with_lock(fn(pending) {
       let keys = pending.keys()
       let batch : Array[(String, Int64)] = []
@@ -748,7 +753,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
   kept_files.forget()
   self.dead.store(1)
   wake()
-  db.close()
+  match db_opt { Some((d, _)) => d.close(); None => () }
 }
 
 // A chat's usage said again by its calls (handover.ts `#usageOf`): calls of it put in apart from its turns (a page of

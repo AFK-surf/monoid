@@ -888,6 +888,22 @@ fn pool_capped(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
 // A string field of the pool's state within what the console takes of it (pool.ts `clipped`).
 fn pool_clip(s : String, most : Int) -> String { if s.length() > most { s.slice(0, most) } else { s } }
 
+// Account-level pool health/summary windows: exclude optional Grok third-party bonus windows (`scope: "grok-3p"`)
+// whenever an account-wide window is present so spent 3P bonus credits never mark a healthy Grok subscription exhausted.
+fn pool_health_windows(quota : base_codec::Json) -> Array[base_codec::Json] {
+  let ws = pool_array(quota, "windows")
+  let mut has_base = false
+  for w in ws {
+    if jstr(w, "scope") != "grok-3p" { has_base = true; break }
+  }
+  if !has_base { return ws }
+  let kept : Array[base_codec::Json] = []
+  for w in ws {
+    if jstr(w, "scope") != "grok-3p" { kept.push(w) }
+  }
+  kept
+}
+
 // What the pool's state says of an account's health (pool.ts `poolHealth`), from its check and allowance as the
 // station last found them (`profile_status`).
 fn pool_health(check : base_codec::Json, quota : base_codec::Json) -> String {
@@ -898,7 +914,7 @@ fn pool_health(check : base_codec::Json, quota : base_codec::Json) -> String {
     "ok" => ()
     _ => return "unknown"
   }
-  for w in pool_array(quota, "windows") {
+  for w in pool_health_windows(quota) {
     match jget(w, "usedPercent") { Num(n, _) if n >= 100.0 => return "quota_exhausted"; _ => () }
   }
   "ok"
@@ -908,7 +924,7 @@ fn pool_health(check : base_codec::Json, quota : base_codec::Json) -> String {
 fn pool_quota_summary(quota : base_codec::Json) -> base_codec::Json {
   let mut most : Option[base_codec::Json] = None
   let mut top = 0.0
-  for w in pool_array(quota, "windows") {
+  for w in pool_health_windows(quota) {
     match jget(w, "usedPercent") {
       Num(n, _) if n == n && n - n == 0.0 => {
         if most.is_none() || n > top { most = Some(w); top = n }

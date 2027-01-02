@@ -170,4 +170,5 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   plugin: { opt: "PluginView" },
   previewLoad: "PreviewLoadView",
   sttSession: { opt: "SttSessionView" },
+  voiceSession: { opt: "VoiceSessionView" },
 };

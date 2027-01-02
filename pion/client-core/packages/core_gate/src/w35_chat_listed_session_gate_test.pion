@@ -7,7 +7,7 @@
 //         stays <= 50ms, defers into `db.indexes_later` with `chat_listed_session_ready(db) == false`;
 //     (2) real `ClientCore.maint_open -> maint_only -> maint_begin -> maint_turn` waits on `first_pending`, builds on
 //         quiet, sets `ready = true`, and reopen does not re-queue (`schema_version` unchanged);
-//     (3) single atomic `UNION ALL` lookup: `scan_sql == 0`, `probe_sql == 0`, `point_sql == 1` for summary (mixed &
+//     (3) small/dense batches use single atomic `UNION ALL` (`scan_sql == 0`, `probe_sql == 0`, `point_sql == 1`); sparse large requests use covering-index scan + PK hydrate:
 //         direct) and matches, EQP hits BOTH `chat_listed_id` and `chat_listed_session` before & after `ANALYZE`,
 //         unified cold-connection warm-up for before & after, anti-false-green locks, and O(1) 1x -> 3x growth lock;
 //     (4) read-only open, `ROLLBACK` isolation, external write, archive -> unarchive, retired `chat_listed` lock-free
@@ -708,7 +708,8 @@ test "w35_chat_listed_session_gate (w35l_): real 4 KiB WAL 300/900 upgrade, UNIO
   let e_after = w35l_measure_summary(ps_e1, db_e1, e_targets, e_trace)
   w35l_say(w35l_fmt("edge50x500.after.summary", e_after))
   w35l_must(e_after.hits == 50 && e_after.keys == e_before.keys, "edge 50x500 exact full-record parity")
-  w35l_must(e_after.scan_sql == 0 && e_after.probe_sql == 0 && e_after.point_sql == 1, "edge 50x500 uses single UNION ALL point")
+  w35l_must(e_after.probe_sql == 1 && e_after.scan_sql == 1 && e_after.point_sql == 1, "edge 50x500 uses probe + covering scan + PK hydrate")
+  w35l_must(e_after.steps * 2L < e_before.steps && e_after.steps <= 2000L, "edge 50x500 covering scan beats legacy MATERIALIZED scan by >2x within 2000 steps: " + e_before.steps.to_string() + " -> " + e_after.steps.to_string())
   db_e1.close()
   ps_e1.close()
 

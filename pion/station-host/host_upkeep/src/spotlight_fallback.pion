@@ -1,9 +1,11 @@
 // TCC-safe macOS Spotlight fallback: case-folded APFS Data alias checks, segment-by-segment
 // nofollow reader verification, depth-1 app discovery, and shared walk entrypoint.
 
+import "builders_search"
 import "fs"
 import "host_runtime"
 import "ioerr"
+import "jscase"
 import "station_common"
 import "station_sys"
 

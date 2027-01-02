@@ -895,7 +895,7 @@ test "大屏 远程's folders as the chats' Arc sidebar: a bookmark's line, chos
 }
 
 ///|
-test "小屏 远程: its ＋ the bottom bar's (no ＋ over its title), pressed 连接远程 a page of its own (no sheet), what it opens in its place, back from that 远程; gone as remoteWorkspace is off; its filter a pill as high as ⚙️'s beside it, on one line" {
+test "小屏 远程: its ＋ the bottom bar's (no ＋ over its title), pressed 连接远程 a page of its own (no sheet), what it opens in its place, back from that 远程; its filter a pill as high as ⚙️'s beside it, on one line" {
   new_run()
   let src = fixture_app("place-remote-ws")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sfapp/remote_folders_wbtest_test.pion:phone-bar")
@@ -922,11 +922,6 @@ test "小屏 远程: its ＋ the bottom bar's (no ＋ over its title), pressed �
   sfbase::go_back() |> ignore
   t.run_for(ui::move_most_ms)
   if sfbase::app.nav.top() != .Place("remote") { panic("back from the terminal: 远程") }
-  // (实验性功能's remoteWorkspace turned off on it: gone)
-  remote_phone_new(t)
-  if !(sfbase::app.nav.top() is .RemoteConnect) { panic("连接远程 again") }
-  remote_workspace_set(t, src, false)
-  if sfbase::app.nav.pages().contains(.RemoteConnect) { panic("remoteWorkspace off: 连接远程 gone") }
 }
 
 ///|

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "paint"
 import "settings"
@@ -28,8 +29,9 @@ fn resources_ask(here : settings::Here, address : String) -> (String, collection
 
 ///|
 /// The columns shown: the network's and the disk's only where some station reads them (columnsOf).
-fn rs_columns_of(v : Option[codec::Json]) -> Array[(String, String)] {
-  collections::arr_filter(rs_columns, fn(k) { (k.0 != "net" || settings::flag(v, "net")) && (k.0 != "disk" || settings::flag(v, "disk")) })
+fn rs_columns_of(v : Option[core_bus::TypedResourcesView]) -> Array[(String, String)] {
+  let (has_net, has_disk) = match v { Some(rv) => (rv.net, rv.disk); None => (false, false) }
+  collections::arr_filter(rs_columns, fn(k) { (k.0 != "net" || has_net) && (k.0 != "disk" || has_disk) })
 }
 
 ///|
@@ -56,31 +58,25 @@ fn rs_shown_of(address : String) -> RsShown {
 ///|
 /// Whether group `key` of `groups` (those shown, in the core's order) is open: the first alone till one is opened or
 /// shut.
-fn rs_open(shown : RsShown, groups : Array[codec::Json], key : String) -> Bool {
+fn rs_open(shown : RsShown, groups : Array[core_bus::TypedResourceGroup], key : String) -> Bool {
   if shown.opened {
     shown.open.contains(key)
   } else {
-    match groups {
-      xs if xs.length() >= 1 && (match xs[0] { g => true, _ => false }) => match xs[0] { g => settings::text(Some(g), "key") == key, _ => panic("unreachable") }
-      arr if arr.length() == 0 => false
-      _ => panic("unreachable")
-    }
+    if groups.length() >= 1 { groups[0].key == key } else { false }
   }
 }
 
 ///|
 /// Group `key` opened or shut on station `address`'s 进程 (as it is pressed).
-fn rs_open_or_shut(address : String, groups : Array[codec::Json], key : String) -> Unit {
+fn rs_open_or_shut(address : String, groups : Array[core_bus::TypedResourceGroup], key : String) -> Unit {
   let shown = rs_shown_of(address)
   let open = if rs_open(shown, groups, key) {
     collections::arr_filter_map(groups, fn(g) {
-      let k = settings::text(Some(g), "key")
-      if k != key && rs_open(shown, groups, k) { Some(k) } else { None }
+      if g.key != key && rs_open(shown, groups, g.key) { Some(g.key) } else { None }
     })
   } else {
     collections::arr_filter_map(groups, fn(g) {
-      let k = settings::text(Some(g), "key")
-      if k == key || rs_open(shown, groups, k) { Some(k) } else { None }
+      if g.key == key || rs_open(shown, groups, g.key) { Some(g.key) } else { None }
     })
   }
   rs_shown.put(address, RsShown::{ ..shown, open, opened: true })
@@ -88,22 +84,83 @@ fn rs_open_or_shut(address : String, groups : Array[codec::Json], key : String) 
 
 ///|
 /// A use's figure by column key.
-fn rs_use(u : Option[codec::Json], key : String) -> Double {
-  settings::number(u, key)
+fn rs_use(u : Option[core_bus::TypedResourceUse], key : String) -> Double {
+  match u {
+    Some(x) =>
+    match key {
+      "cpu" => x.cpu
+      "memory" => x.memory
+      "net" => x.net
+      "disk" => x.disk
+      _ => 0.0
+    }
+    None => 0.0
+  }
+}
+
+fn rs_use_text(u : Option[core_bus::TypedResourceUse], field : String) -> String {
+  match u {
+    Some(x) =>
+    match field {
+      "cpuText" => x.cpu_text
+      "memoryText" => x.memory_text
+      "netText" => x.net_text
+      "diskText" => x.disk_text
+      _ => ""
+    }
+    None => ""
+  }
 }
 
 ///|
 /// The made-up machine rs_sample draws (and its node, resources_node's bones).
-fn rs_sample_view() -> codec::Json {
-  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
-  let usage = fn(k : Double) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("cpu", codec::Json::Number(k, Option::None)), ("memory", codec::Json::Number(k * 2.0, Option::None))])) }
-  let group = fn(i : Int, n : Int, k : Double, processes : Array[Int]) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("sample" + i.to_string())), ("title", w(n)), ("kindText", w(2)), ("use", usage(k)), ("processes", codec::Json::Array(collections::arr_mapi(processes, fn(j, m) {
-      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string() + "/" + j.to_string())), ("name", w(m)), ("pid", codec::Json::Number((j + 1).to_double(), Option::None)), ("use", usage(k / 2.0))]; collections::ordered_map_from_array(pairs) }))
-    })))]))
+fn rs_sample_view() -> core_bus::TypedResourcesView {
+  let w = fn(n : Int) { sf::sample_words(n) }
+  let usage = fn(k : Double) -> core_bus::TypedResourceUse {
+    core_bus::TypedResourceUse::{
+      cpu: k, memory: k * 2.0, net_in: 0.0, net_out: 0.0, disk_read: 0.0, disk_write: 0.0,
+      net: 0.0, disk: 0.0, cpu_text: "", memory_text: "", net_text: "", disk_text: "",
+    }
   }
-  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map(["cpu", "memory", "net", "disk"], fn(k) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(k)), ("label", w(2)), ("sub", w(4)), ("value", w(4))]; collections::ordered_map_from_array(pairs) })) }))), ("kinds", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("label", w(2))]))])), ("groups", codec::Json::Array([group(0, 8, 30.0, [6, 9, 5]), group(1, 6, 20.0, [7]), group(2, 10, 10.0, [8])]))]))
-  v
+  let group = fn(i : Int, n : Int, k : Double, processes : Array[Int]) -> core_bus::TypedResourceGroup {
+    core_bus::TypedResourceGroup::{
+      key: "sample" + i.to_string(),
+      kind: "chats",
+      title: w(n),
+      kind_text: w(2),
+      chat: None,
+      station: "",
+      session: None,
+      use_: usage(k),
+      processes: core_bus::Rows::of(collections::arr_mapi(processes, fn(j, m) {
+        core_bus::TypedResourceProcess::{
+          key: "sample" + i.to_string() + "/" + j.to_string(),
+          pid: (j + 1).to_double(),
+          name: w(m),
+          endable: false,
+          use_: usage(k / 2.0),
+        }
+      })),
+    }
+  }
+  core_bus::TypedResourcesView::{
+    wait: core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false, has_offline: None },
+    empty: false,
+    net: false,
+    disk: false,
+    every_ms: 0.0,
+    tiles: core_bus::Rows::of(collections::arr_map(["cpu", "memory", "net", "disk"], fn(k) {
+      core_bus::TypedResourceTile::{ key: k, label: w(2), value: w(4), sub: w(4), points: core_bus::Rows::of([]) }
+    })),
+    kinds: core_bus::Rows::of([
+      core_bus::TypedResourceKind::{ key: "a", label: w(2) },
+      core_bus::TypedResourceKind::{ key: "b", label: w(2) },
+    ]),
+    groups: core_bus::Rows::of([group(0, 8, 30.0, [6, 9, 5]), group(1, 6, 20.0, [7]), group(2, 10, 10.0, [8])]),
+    stations: core_bus::Rows::of([]),
+    notes: core_bus::Rows::of([]),
+    basis: "",
+  }
 }
 
 ///|
@@ -199,7 +256,7 @@ fn rs_col_min(col : String) -> String {
 /// (`head_w`) scales down to fit `room - share_reserve - S8` so floors stay invariant across live ticks and shrink
 /// before the share bar is dropped; if an outlier row widens one column beyond its scaled floor, any remaining floor
 /// slack on other columns yields before `share` is dropped.
-fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Option[codec::Json], Bool)], columns : Array[(String, String)], by : String, names : Int) -> RsLayout {
+fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Option[core_bus::TypedResourceUse], Bool)], columns : Array[(String, String)], by : String, names : Int) -> RsLayout {
   let sp = fn(s : ui::Space) { s.px() }
   let pad = 2.0 * sp(.S2)
   let min_ws : Array[Double] = []
@@ -217,7 +274,7 @@ fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Opt
     let mut row_adv = 0.0
     for r in rows {
       let weight = if sorted && r.1 { 600 } else { 400 }
-      row_adv = sf::dmax(row_adv, ui::text_advance(settings::text(r.0, col.1), size=figure, weight=weight, style=hostapi::style_tabular))
+      row_adv = sf::dmax(row_adv, ui::text_advance(rs_use_text(r.0, col.1), size=figure, weight=weight, style=hostapi::style_tabular))
     }
     min_ws.push(head_w)
     floor_ws.push(sf::dmax(head_w, floor_adv.ceil() + pad))
@@ -275,20 +332,22 @@ fn rs_column(lay : RsLayout, k : Int, under? : Bool, shared? : Bool) -> ui::Styl
 
 ///|
 /// Whether process `pid` of group `gv`'s chat is being ended (`process.end`, its `pid` said as its words on `doing`).
-fn rs_end_doing(core : settings::Core, gv : Option[codec::Json], pid : Double) -> Bool {
-  settings::is_doing(core, ["process.end"], [("station", settings::text(gv, "station")), ("session", settings::text(gv, "session")), ("pid", pid.to_int64().to_string())])
+fn rs_end_doing(core : settings::Core, gv : Option[core_bus::TypedResourceGroup], pid : Double) -> Bool {
+  let (station, session) = match gv { Some(g) => (g.station, g.session.unwrap_or("")); None => ("", "") }
+  settings::is_doing(core, ["process.end"], [("station", station), ("session", session), ("pid", pid.to_int64().to_string())])
 }
 
 ///|
 /// Process `pid` (called `name`) of group `gv`'s chat ended (`process.end`), as its end is confirmed; said how it went.
-fn rs_end_now(core : settings::Core, gv : Option[codec::Json], pid : Double, name : String) -> Unit {
-  let session = settings::text(gv, "session")
+fn rs_end_now(core : settings::Core, gv : Option[core_bus::TypedResourceGroup], pid : Double, name : String) -> Unit {
+  guard gv is Some(g) else { return }
+  let session = g.session.unwrap_or("")
   if session == "" {
     return
   }
   (core.call)(
     "process.end",
-    settings::obj([("station", settings::str(settings::text(gv, "station"))), ("pid", codec::Json::Number(pid, Option::None)), ("session", settings::str(session))]),
+    settings::obj([("station", settings::str(g.station)), ("pid", codec::Json::Number(pid, Option::None)), ("session", settings::str(session))]),
     fn(r) {
       match r {
         Ok(_) => (core.say)(sf::t("web-main.resources.ended", args=[("name", name)]))

@@ -1,0 +1,739 @@
+// 7-step deterministic, idempotent, interruptible/resumable, zero-plaintext-on-disk
+// shadow migration engine (Monoid legacy vault -> DropPass Profile 4):
+//   1. Discover & lock source vault (reusing existing Monoid 24-word recovery public key).
+//   2. Deterministic ID mapping (`sha256("droppass/migrate/v1/item:" + ws + ":" + old_item_id)[0..32]`,
+//      idempotent across reruns; also exposes `p4::p4_deterministic_typed_item_id`).
+//   3. Per-item & >32 KiB Blob-overflow encrypted write to shadow Profile 4 store (zero plaintext on disk).
+//   4. Member & plugin standing grant migration (org mapping + pin preservation + `PinnedKeyMismatch` guard).
+//   5. Dual-read parity verification (plaintext SHA-256 comparison source vs Profile 4; blocks cutover on mismatch).
+//   6. Atomic cutover of read/approval target flag (single commit point; safe rollback to source on failure).
+//   7. Source vault read-only archive retention window (never silently deletes source data).
+
+import "cbor"
+import "crypto"
+import "droppass_profile4" as p4
+
+pub let LEGACY_MIGRATE_ITEM_DOMAIN : String = "droppass/migrate/v1/item:"
+pub let MIGRATE_RECORD_AAD_PREFIX : String = "droppass/migrate/v1/record\u{0000}"
+pub let DEFAULT_ARCHIVE_RETENTION_SECS : UInt64 = 2592000UL // 30 days
+
+#derive(Eq)
+pub enum MigrationPhase {
+  NotStarted
+  SourceLocked
+  IdsMapped
+  ShadowWritten
+  MembersAndGrantsMigrated
+  ParityVerified
+  CutoverActive
+  SourceArchived
+}
+
+pub fn migration_phase_index(phase : MigrationPhase) -> Int {
+  match phase {
+    .NotStarted => 0
+    .SourceLocked => 1
+    .IdsMapped => 2
+    .ShadowWritten => 3
+    .MembersAndGrantsMigrated => 4
+    .ParityVerified => 5
+    .CutoverActive => 6
+    .SourceArchived => 7
+  }
+}
+
+#derive(Eq)
+pub enum ActiveTarget {
+  LegacySource
+  Profile4Shadow
+}
+
+pub struct LegacyVaultItem {
+  pub old_item_id : String
+  pub ver : UInt64
+  pub is_tombstone : Bool
+  pub plaintext : Bytes
+}
+
+pub struct LegacyVaultSnapshot {
+  pub ws : String
+  pub vault_id : String
+  pub vault_kind : p4::LegacyVaultKindP4
+  pub recovery_pub : String
+  pub items : Array[LegacyVaultItem]
+  pub members : Array[OrgDirectoryMember]
+  pub plugin_grants : Array[PluginStandingGrant]
+  pub read_only : Bool
+  pub archive_until_unix : Option[UInt64]
+}
+
+pub struct ShadowEncryptedRecord {
+  pub p4_item_id : String
+  pub old_item_id : String
+  pub ver : UInt64
+  pub is_tombstone : Bool
+  pub nonce : Bytes
+  pub ciphertext : Bytes
+  pub blob_ref : Option[String]
+  pub blob_sha256 : Option[String]
+  pub plain_size : Int
+}
+
+pub struct ShadowVaultStore {
+  pub vault_id : String
+  pub records : Map[String, ShadowEncryptedRecord]
+  pub blobs : Map[String, Bytes]
+  pub mut reused_recovery_pub : String
+  pub mut migrated_manifest : Option[p4::VaultManifest]
+  pub mut migrated_head : Option[p4::VaultHeadP4]
+  pub mut migrated_pins : Array[p4::PinnedMemberKey]
+  pub migrated_grants : PluginGrantStore
+}
+
+pub fn new_shadow_vault_store(vault_id : String) -> ShadowVaultStore {
+  ShadowVaultStore::{
+    vault_id,
+    records: Map::new(),
+    blobs: Map::new(),
+    reused_recovery_pub: "",
+    migrated_manifest: None,
+    migrated_head: None,
+    migrated_pins: [],
+    migrated_grants: new_plugin_grant_store(),
+  }
+}
+
+pub struct MigrationContext {
+  pub source_vault_id : String
+  pub ws : String
+  pub vault_id : String
+  pub mut phase : MigrationPhase
+  pub mut p4_state : p4::MigrationStateP4
+  pub mut source_locked : Bool
+  pub mut reused_recovery_pub : String
+  pub id_map : Map[String, String]
+  pub mut written_count : Int
+  pub mut verified_count : Int
+  pub mut mismatch_count : Int
+  pub mut active_target : ActiveTarget
+  pub mut archive_until_unix : Option[UInt64]
+  pub mut source_deleted : Bool
+}
+
+pub fn new_migration_context(ws : String, vault_id : String, source_id : Option[String] = None) -> MigrationContext {
+  MigrationContext::{
+    source_vault_id: match source_id { Some(id) => id None => vault_id },
+    ws,
+    vault_id,
+    phase: .NotStarted,
+    p4_state: p4::new_migration_state(ws, vault_id),
+    source_locked: false,
+    reused_recovery_pub: "",
+    id_map: Map::new(),
+    written_count: 0,
+    verified_count: 0,
+    mismatch_count: 0,
+    active_target: .LegacySource,
+    archive_until_unix: None,
+    source_deleted: false,
+  }
+}
+
+/// Exact deterministic legacy item ID specified for Monoid -> DropPass migration:
+/// `sha256("droppass/migrate/v1/item:" + ws + ":" + old_item_id)[0..32]`.
+pub fn legacy_migrate_item_id(ws : String, old_item_id : String) -> String {
+  crypto::sha256_hex((LEGACY_MIGRATE_ITEM_DOMAIN + ws + ":" + old_item_id).to_bytes()).slice(0, p4::P4_ID_HEX_LEN)
+}
+
+/// Re-exports DropPass Profile 4's Lean-verified 3-class injective ID helper.
+pub fn typed_migrate_item_id(kind : p4::LegacyVaultKindP4, ws : String, vault_id : String, old_item_id : String) -> String {
+  p4::p4_deterministic_typed_item_id(kind, ws, vault_id, old_item_id)
+}
+
+fn record_aad(vault_id : String, p4_item_id : String, ver : UInt64) -> Bytes {
+  (MIGRATE_RECORD_AAD_PREFIX + vault_id + ":" + p4_item_id + ":" + ver.to_string()).to_bytes()
+}
+
+fn is_canonical_x25519(raw : Bytes) -> Bool {
+  if raw.length() != 32 {
+    return false
+  }
+  if (raw[31].to_int() & 0x80) != 0 {
+    return false
+  }
+  if raw[31].to_int() == 0x7f {
+    let mut all_ff = true
+    for i in 1..<31 {
+      if raw[i].to_int() != 0xff {
+        all_ff = false
+      }
+    }
+    if all_ff && raw[0].to_int() >= 0xed {
+      return false
+    }
+  }
+  true
+}
+
+/// Validates that a Monoid legacy recovery public key matches Profile 4's accepted
+/// encryption recovery key format (`x25519:<64 lower hex>` or `x25519-mlkem768:<b64url>`).
+/// Rejects signing keys such as `ed25519:...`, uppercase hex, or non-canonical X25519 keys.
+pub fn validate_monoid_recovery_pub(pub_text : String) -> Result[Unit, BridgeError] {
+  if pub_text.starts_with("x25519:") {
+    let hex = pub_text.slice(7, pub_text.length())
+    if !p4::p4_is_lower_hex(hex, 64) {
+      return Err(.InvalidKey)
+    }
+    return match crypto::hex_to_bytes(hex) {
+      Some(raw) if raw.length() == 32 && is_canonical_x25519(raw) => Ok(())
+      _ => Err(.InvalidKey)
+    }
+  }
+  if pub_text.starts_with("x25519-mlkem768:") && pub_text.length() == 1638 {
+    let payload = pub_text.slice(16, pub_text.length())
+    let raw = match b64url_decode(payload) {
+      Ok(b) if b.length() == 1216 => b
+      _ => return Err(.InvalidKey)
+    }
+    if !is_canonical_x25519(raw.slice(0, 32)) {
+      return Err(.InvalidKey)
+    }
+    return Ok(())
+  }
+  Err(.InvalidKey)
+}
+
+/// Step 1: Discover and lock the source vault, validating and reusing its existing Monoid
+/// 24-word encryption recovery public key (and binding it to the shadow store when supplied).
+pub fn migrate_step1_lock_source(
+  ctx : MigrationContext,
+  source : LegacyVaultSnapshot,
+  shadow~ : Option[ShadowVaultStore] = None,
+) -> Result[LegacyVaultSnapshot, BridgeError] {
+  if ctx.phase != .NotStarted && ctx.phase != .SourceLocked {
+    return Err(.InvalidTransition)
+  }
+  if source.ws != ctx.ws || source.vault_id != ctx.source_vault_id {
+    return Err(.InvalidInput("source_vault_mismatch"))
+  }
+  if source.recovery_pub == "" {
+    return Err(.InvalidInput("missing_legacy_recovery_pub"))
+  }
+  validate_monoid_recovery_pub(source.recovery_pub)?
+  ctx.source_locked = true
+  ctx.reused_recovery_pub = source.recovery_pub
+  if let Some(sh) = shadow {
+    sh.reused_recovery_pub = source.recovery_pub
+  }
+  let next_state = match ctx.p4_state.step {
+    .NotStarted => match p4::p4_advance_migration(ctx.p4_state, .ShadowSnapshot) {
+      Ok(s) => s
+      Err(e) => return Err(map_p4_error(e))
+    }
+    _ => ctx.p4_state
+  }
+  ctx.p4_state = p4::MigrationStateP4::{ ..next_state, total_items: source.items.length() }
+  ctx.phase = .SourceLocked
+  Ok(LegacyVaultSnapshot::{ ..source, read_only: true })
+}
+
+fn deduplicate_legacy_items(ws : String, items : Array[LegacyVaultItem]) -> Result[(Array[LegacyVaultItem], Int), BridgeError] {
+  let by_id : Map[String, LegacyVaultItem] = Map::new()
+  let order : Array[String] = []
+  for item in items {
+    let pid = legacy_migrate_item_id(ws, item.old_item_id)
+    match by_id.get(pid) {
+      None => {
+        by_id.set(pid, item)
+        order.push(pid)
+      }
+      Some(cur) => {
+        let cur_s = p4::MigratedRecordState::{ item_id: pid, ver: cur.ver, is_tombstone: cur.is_tombstone }
+        let inc_s = p4::MigratedRecordState::{ item_id: pid, ver: item.ver, is_tombstone: item.is_tombstone }
+        let winner = match p4::p4_merge_migrated_record(Some(cur_s), inc_s) {
+          Ok(w) => w
+          Err(e) => return Err(map_p4_error(e))
+        }
+        // Only replace on strict dominance; ties on (pid, ver, is_tombstone) preserve the first item.
+        if (winner.ver != cur.ver || winner.is_tombstone != cur.is_tombstone) &&
+        winner.ver == item.ver &&
+        winner.is_tombstone == item.is_tombstone {
+          by_id.set(pid, item)
+        }
+      }
+    }
+  }
+  let out : Array[LegacyVaultItem] = []
+  let mut tombstones = 0
+  for pid in order {
+    if let Some(it) = by_id.get(pid) {
+      if it.is_tombstone {
+        tombstones = tombstones + 1
+      }
+      out.push(it)
+    }
+  }
+  Ok((out, tombstones))
+}
+
+/// Step 2: Build deterministic, idempotent ID map (preserving tombstones via Lean-verified merge rule).
+pub fn migrate_step2_map_ids(
+  ctx : MigrationContext,
+  source : LegacyVaultSnapshot,
+) -> Result[Int, BridgeError] {
+  if migration_phase_index(ctx.phase) < 1 {
+    return Err(.InvalidTransition)
+  }
+  let (dedup, tombstones) = deduplicate_legacy_items(ctx.ws, source.items)?
+  for item in dedup {
+    ctx.id_map.set(item.old_item_id, legacy_migrate_item_id(ctx.ws, item.old_item_id))
+  }
+  let next_state = match ctx.p4_state.step {
+    .ShadowSnapshot => match p4::p4_advance_migration(ctx.p4_state, .DeterministicIdMap) {
+      Ok(s) => s
+      Err(e) => return Err(map_p4_error(e))
+    }
+    _ => ctx.p4_state
+  }
+  ctx.p4_state = p4::MigrationStateP4::{
+    ..next_state,
+    total_items: dedup.length(),
+    mapped_items: dedup.length(),
+    tombstones_preserved: tombstones,
+  }
+  if migration_phase_index(ctx.phase) < 2 {
+    ctx.phase = .IdsMapped
+  }
+  Ok(dedup.length())
+}
+
+/// Step 3: Encrypt each item (and overflow >32 KiB attachments into encrypted Blobs) into the
+/// shadow Profile 4 store. Zero plaintext is written to `shadow`. Resumable & idempotent:
+/// skips items already written at `>= item.ver` (or tombstone at `>= item.ver`).
+pub fn migrate_step3_write_shadow(
+  ctx : MigrationContext,
+  source : LegacyVaultSnapshot,
+  shadow : ShadowVaultStore,
+  epoch_key : Bytes,
+  rng : BridgeRng,
+  max_items_this_batch : Int,
+) -> Result[Int, BridgeError] {
+  if migration_phase_index(ctx.phase) < 2 {
+    return Err(.InvalidTransition)
+  }
+  if epoch_key.length() != p4::P4_KEY_BYTES {
+    return Err(.InvalidKey)
+  }
+  let (dedup, _) = deduplicate_legacy_items(ctx.ws, source.items)?
+  let limit = if max_items_this_batch <= 0 { dedup.length() } else { max_items_this_batch }
+  let mut processed = 0
+  for item in dedup {
+    if processed >= limit {
+      break
+    }
+    let pid = match ctx.id_map.get(item.old_item_id) {
+      Some(id) => id
+      None => legacy_migrate_item_id(ctx.ws, item.old_item_id)
+    }
+    ctx.id_map.set(item.old_item_id, pid)
+    // Idempotency / resume check via Lean-verified merge dominance.
+    if let Some(existing) = shadow.records.get(pid) {
+      let cur_state = p4::MigratedRecordState::{ item_id: pid, ver: existing.ver, is_tombstone: existing.is_tombstone }
+      let inc_state = p4::MigratedRecordState::{ item_id: pid, ver: item.ver, is_tombstone: item.is_tombstone }
+      let winner = match p4::p4_merge_migrated_record(Some(cur_state), inc_state) {
+        Ok(w) => w
+        Err(e) => return Err(map_p4_error(e))
+      }
+      if winner.ver == existing.ver && winner.is_tombstone == existing.is_tombstone {
+        continue
+      }
+    }
+    if ctx.reused_recovery_pub != "" && shadow.reused_recovery_pub == "" {
+      shadow.reused_recovery_pub = ctx.reused_recovery_pub
+    }
+    let aad = record_aad(ctx.vault_id, pid, item.ver)
+    let nonce = next_random_bytes(rng, p4::P4_NONCE_BYTES)?
+    let mut blob_ref_opt : Option[String] = None
+    let mut blob_sha_opt : Option[String] = None
+    let (body_to_seal, should_zero_body) = if !item.is_tombstone && item.plaintext.length() > BRIDGE_INLINE_MAX_BYTES {
+      let bref = next_random_hex(rng, BRIDGE_BLOB_REF_RANDOM_BYTES)?
+      let bkey = next_random_bytes(rng, p4::P4_KEY_BYTES)?
+      let bnonce = match next_random_bytes(rng, p4::P4_NONCE_BYTES) {
+        Ok(n) => n
+        Err(e) => {
+          p4::p4_zero_bytes(bkey)
+          return Err(e)
+        }
+      }
+      let (stored_blob, info) = match p4::p4_seal_approval_blob(ctx.vault_id, bref, bkey, item.plaintext, bnonce) {
+        Ok(pair) => pair
+        Err(e) => {
+          p4::p4_zero_bytes(bkey)
+          return Err(map_p4_error(e))
+        }
+      }
+      // Tagged CBOR inside AEAD ciphertext: raw blob key bytes never leave authenticated ciphertext.
+      let env_res = p4::p4_cbor_encode(cbor::CborValue::Array([
+        .Text("blob_ref"),
+        .Text(info.blob_ref),
+        .Text(info.sha256),
+        .Unsigned(info.size as UInt64),
+        .Bytes(bkey),
+      ]))
+      p4::p4_zero_bytes(bkey)
+      let encoded = match env_res {
+        Ok(b) => b
+        Err(e) => return Err(map_p4_error(e))
+      }
+      shadow.blobs.set(bref, stored_blob)
+      blob_ref_opt = Some(info.blob_ref)
+      blob_sha_opt = Some(info.sha256)
+      (encoded, true)
+    } else {
+      let inline_pt = if item.is_tombstone { Bytes::new(0) } else { item.plaintext }
+      let encoded = match p4::p4_cbor_encode(cbor::CborValue::Array([
+        .Text("inline"),
+        .Bytes(inline_pt),
+      ])) {
+        Ok(b) => b
+        Err(e) => return Err(map_p4_error(e))
+      }
+      (encoded, true)
+    }
+    let seal_res = crypto::aes256_gcm_seal(epoch_key, nonce, aad, body_to_seal)
+    if should_zero_body {
+      p4::p4_zero_bytes(body_to_seal)
+    }
+    let ct = match seal_res {
+      Ok(c) => c
+      Err(_) => return Err(.CryptoFailed)
+    }
+    shadow.records.set(pid, ShadowEncryptedRecord::{
+      p4_item_id: pid,
+      old_item_id: item.old_item_id,
+      ver: item.ver,
+      is_tombstone: item.is_tombstone,
+      nonce,
+      ciphertext: ct,
+      blob_ref: blob_ref_opt,
+      blob_sha256: blob_sha_opt,
+      plain_size: if item.is_tombstone { 0 } else { item.plaintext.length() },
+    })
+    processed = processed + 1
+  }
+  ctx.written_count = shadow.records.length()
+  let mut all_up_to_date = true
+  for item in dedup {
+    let pid = legacy_migrate_item_id(ctx.ws, item.old_item_id)
+    match shadow.records.get(pid) {
+      None => all_up_to_date = false
+      Some(rec) => {
+        if rec.ver < item.ver || (rec.ver == item.ver && item.is_tombstone && !rec.is_tombstone) {
+          all_up_to_date = false
+        }
+      }
+    }
+  }
+  if all_up_to_date && ctx.p4_state.step == .DeterministicIdMap {
+    let next_state = match p4::p4_advance_migration(ctx.p4_state, .DualWriteShadow) {
+      Ok(s) => s
+      Err(e) => return Err(map_p4_error(e))
+    }
+    ctx.p4_state = next_state
+  }
+  if all_up_to_date && migration_phase_index(ctx.phase) < 3 {
+    ctx.phase = .ShadowWritten
+  }
+  Ok(processed)
+}
+
+fn find_member_by_sub(manifest : p4::VaultManifest, sub : String) -> Option[p4::VaultMember] {
+  for m in manifest.members {
+    if m.sub == sub {
+      return Some(m)
+    }
+  }
+  None
+}
+
+/// Step 4: Migrate members (personal vaults skip org sync and only enforce pin guard; shared
+/// org vaults run auto-join + hard `PinnedKeyMismatch` guard) and migrate plugin standing grants
+/// with vault-binding check, ML-DSA-87 signature verification, deduplication, and monotonic revocation.
+pub fn migrate_step4_members_and_grants(
+  ctx : MigrationContext,
+  source : LegacyVaultSnapshot,
+  shadow : ShadowVaultStore,
+  base_manifest : p4::VaultManifest,
+  base_head : p4::VaultHeadP4,
+  existing_pins : Array[p4::PinnedMemberKey],
+  admin_sub : String,
+  epoch_key : Bytes,
+  rng : BridgeRng,
+) -> Result[OrgSyncResult, BridgeError] {
+  if migration_phase_index(ctx.phase) < 3 {
+    return Err(.InvalidTransition)
+  }
+  let is_personal = source.vault_kind == .Personal || base_manifest.org_id.is_none()
+  let synced = if is_personal {
+    for member in source.members {
+      match find_member_by_sub(base_manifest, member.sub) {
+        Some(existing) => check_manifest_member_pin_guard(existing, existing_pins, member)?
+        None => return Err(.Unauthorized("personal_vault_cannot_add_members"))
+      }
+    }
+    OrgSyncResult::{ manifest: base_manifest, head: base_head, pins: existing_pins, added_subs: [] }
+  } else {
+    sync_org_directory(
+      base_manifest,
+      base_head,
+      existing_pins,
+      admin_sub,
+      epoch_key,
+      [],
+      source.members,
+      rng,
+    )?
+  }
+  shadow.migrated_manifest = Some(synced.manifest)
+  shadow.migrated_head = Some(synced.head)
+  shadow.migrated_pins = synced.pins
+  for g in source.plugin_grants {
+    if g.grant.vault_id != ctx.vault_id {
+      return Err(.Unauthorized("grant_vault_mismatch"))
+    }
+    let signer = match find_member_by_sub(synced.manifest, g.grant.granted_by) {
+      Some(m) => m
+      None => return Err(.Unauthorized("grant_signer_not_member"))
+    }
+    if signer.role != .Owner && signer.role != .Admin {
+      return Err(.Unauthorized("grant_signer_not_admin"))
+    }
+    match p4::p4_verify_member_pin(
+      synced.pins, signer.sub, signer.user_enc_pk, signer.user_sign_pk, signer.pinned_recovery_hash, signer.key_version,
+    ) {
+      Ok(false) => ()
+      _ => return Err(.PinnedKeyMismatch(signer.sub))
+    }
+    if !p4::p4_verify_plugin_grant(g.grant, signer.user_sign_pk) {
+      return Err(.InvalidSignature)
+    }
+    let key = grant_store_key(g.grant.vault_id, g.grant.grant_id)
+    if is_grant_revoked(shadow.migrated_grants, g.grant.vault_id, g.grant.grant_id) {
+      // Monotonic revocation: never let an unrevoked source entry clear a revoked target entry.
+      continue
+    }
+    if g.revoked {
+      shadow.migrated_grants.grants.set(key, g)
+      mark_grant_revoked(shadow.migrated_grants, g.grant.vault_id, g.grant.grant_id)
+    } else if shadow.migrated_grants.grants.get(key).is_none() {
+      shadow.migrated_grants.grants.set(key, g)
+    }
+  }
+  ctx.phase = .MembersAndGrantsMigrated
+  Ok(synced)
+}
+
+fn read_shadow_plaintext(
+  vault_id : String,
+  shadow : ShadowVaultStore,
+  rec : ShadowEncryptedRecord,
+  epoch_key : Bytes,
+) -> Result[Bytes, BridgeError] {
+  let aad = record_aad(vault_id, rec.p4_item_id, rec.ver)
+  let opened = match crypto::aes256_gcm_open(epoch_key, rec.nonce, aad, rec.ciphertext) {
+    Ok(p) => p
+    Err(_) => return Err(.InvalidSignature)
+  }
+  let decoded = match p4::p4_cbor_decode(opened) {
+    Ok(v) => v
+    Err(e) => {
+      p4::p4_zero_bytes(opened)
+      return Err(map_p4_error(e))
+    }
+  }
+  p4::p4_zero_bytes(opened)
+  let parts = match p4::p4_expect_var_array(decoded) {
+    Ok(a) => a
+    Err(e) => return Err(map_p4_error(e))
+  }
+  if parts.length() == 0 {
+    return Err(.InvalidFormat("invalid_shadow_envelope"))
+  }
+  let tag = match p4::p4_expect_text(parts[0]) {
+    Ok(t) => t
+    Err(e) => return Err(map_p4_error(e))
+  }
+  match tag {
+    "inline" => {
+      if parts.length() != 2 {
+        return Err(.InvalidFormat("invalid_inline_envelope"))
+      }
+      let pt = match p4::p4_expect_bytes(parts[1]) {
+        Ok(b) => b
+        Err(e) => return Err(map_p4_error(e))
+      }
+      if rec.is_tombstone && pt.length() != 0 {
+        return Err(.InvalidFormat("non_empty_tombstone"))
+      }
+      Ok(pt)
+    }
+    "blob_ref" => {
+      if parts.length() != 5 || rec.is_tombstone {
+        return Err(.InvalidFormat("invalid_blob_envelope"))
+      }
+      let bref = match p4::p4_expect_text(parts[1]) { Ok(s) => s; Err(e) => return Err(map_p4_error(e)) }
+      let sha = match p4::p4_expect_text(parts[2]) { Ok(s) => s; Err(e) => return Err(map_p4_error(e)) }
+      let size_u64 = match p4::p4_expect_u64(parts[3]) { Ok(n) => n; Err(e) => return Err(map_p4_error(e)) }
+      let bkey = match p4::p4_expect_bytes(parts[4]) { Ok(b) => b; Err(e) => return Err(map_p4_error(e)) }
+      let stored = match shadow.blobs.get(bref) {
+        Some(b) => b
+        None => {
+          p4::p4_zero_bytes(bkey)
+          return Err(.NotFound)
+        }
+      }
+      let info = p4::BlobPayloadRefP4::{
+        blob_ref: bref,
+        sha256: sha,
+        size: size_u64 as Int,
+        content_key: bkey,
+      }
+      let res = p4::p4_open_approval_blob(vault_id, info, stored)
+      p4::p4_zero_bytes(bkey)
+      match res {
+        Ok(pt) => Ok(pt)
+        Err(e) => Err(map_p4_error(e))
+      }
+    }
+    _ => Err(.InvalidFormat("unknown_shadow_envelope_tag"))
+  }
+}
+
+/// Step 5: Dual-read parity verification. Compares SHA-256 of every source plaintext against
+/// decrypted shadow Profile 4 plaintext (including Blob-overflow attachments) and enforces
+/// `shadow.records.length() == dedup.length()` so ghost entries block Step 6 cutover!
+pub fn migrate_step5_verify_parity(
+  ctx : MigrationContext,
+  source : LegacyVaultSnapshot,
+  shadow : ShadowVaultStore,
+  epoch_key : Bytes,
+) -> Result[Bool, BridgeError] {
+  if migration_phase_index(ctx.phase) < 4 {
+    return Err(.InvalidTransition)
+  }
+  let (dedup, _) = deduplicate_legacy_items(ctx.ws, source.items)?
+  let expected_ids : Map[String, Bool] = Map::new()
+  let mut verified = 0
+  let mut mismatches = 0
+  for item in dedup {
+    let pid = legacy_migrate_item_id(ctx.ws, item.old_item_id)
+    expected_ids.set(pid, true)
+    match shadow.records.get(pid) {
+      None => mismatches = mismatches + 1
+      Some(rec) => {
+        if rec.is_tombstone != item.is_tombstone || rec.ver < item.ver {
+          mismatches = mismatches + 1
+        } else {
+          match read_shadow_plaintext(ctx.vault_id, shadow, rec, epoch_key) {
+            Ok(shadow_pt) => {
+              let src_hash = p4::p4_sha256_hex(if item.is_tombstone { Bytes::new(0) } else { item.plaintext })
+              let shd_hash = p4::p4_sha256_hex(shadow_pt)
+              p4::p4_zero_bytes(shadow_pt)
+              if src_hash == shd_hash {
+                verified = verified + 1
+              } else {
+                mismatches = mismatches + 1
+              }
+            }
+            Err(_) => mismatches = mismatches + 1
+          }
+        }
+      }
+    }
+  }
+  if shadow.records.length() != dedup.length() {
+    let mut extras = 0
+    for rec_id in shadow.records.keys() {
+      if !expected_ids.contains(rec_id) {
+        extras = extras + 1
+      }
+    }
+    mismatches = mismatches + (if extras > 0 { extras } else { 1 })
+  }
+  ctx.verified_count = verified
+  ctx.mismatch_count = mismatches
+  let next_state = match ctx.p4_state.step {
+    .DualWriteShadow => match p4::p4_advance_migration(ctx.p4_state, .ParityVerify) {
+      Ok(s) => s
+      Err(e) => return Err(map_p4_error(e))
+    }
+    _ => ctx.p4_state
+  }
+  ctx.p4_state = p4::MigrationStateP4::{
+    ..next_state,
+    total_items: dedup.length(),
+    verified_items: verified,
+    mismatches,
+  }
+  if mismatches == 0 && verified == dedup.length() && shadow.records.length() == dedup.length() {
+    ctx.phase = .ParityVerified
+    Ok(true)
+  } else {
+    Ok(false)
+  }
+}
+
+/// Step 6: Atomic single-commit-point cutover of read/approval target flag.
+/// Refuses to proceed unless Step 5 verified 100% parity with zero mismatches.
+pub fn migrate_step6_atomic_cutover(ctx : MigrationContext) -> Result[ActiveTarget, BridgeError] {
+  if ctx.phase != .ParityVerified || ctx.mismatch_count != 0 || ctx.verified_count != ctx.p4_state.total_items {
+    return Err(.InvalidTransition)
+  }
+  let next_state = match p4::p4_advance_migration(ctx.p4_state, .CutoverHead) {
+    Ok(s) => s
+    Err(e) => return Err(map_p4_error(e))
+  }
+  ctx.p4_state = next_state
+  ctx.active_target = .Profile4Shadow
+  ctx.phase = .CutoverActive
+  Ok(.Profile4Shadow)
+}
+
+/// Safely rolls back an active cutover (including from `SourceArchived`) back to the untouched
+/// legacy source vault, clearing `archive_until_unix` and `source_locked`.
+pub fn migrate_rollback_cutover(ctx : MigrationContext) -> Result[ActiveTarget, BridgeError] {
+  if ctx.phase != .CutoverActive && ctx.phase != .SourceArchived {
+    return Err(.InvalidTransition)
+  }
+  ctx.active_target = .LegacySource
+  ctx.archive_until_unix = None
+  ctx.source_locked = false
+  ctx.phase = .ParityVerified
+  ctx.p4_state = p4::MigrationStateP4::{ ..ctx.p4_state, step: .ParityVerify }
+  Ok(.LegacySource)
+}
+
+/// Step 7: Mark legacy source vault read-only with an explicit archive retention window
+/// (saturating addition prevents UInt64 overflow). NEVER deletes source records.
+pub fn migrate_step7_archive_source(
+  ctx : MigrationContext,
+  source : LegacyVaultSnapshot,
+  now_unix : UInt64,
+  retention_secs : UInt64,
+) -> Result[LegacyVaultSnapshot, BridgeError] {
+  if ctx.phase != .CutoverActive {
+    return Err(.InvalidTransition)
+  }
+  let eff_retention = if retention_secs == 0UL { DEFAULT_ARCHIVE_RETENTION_SECS } else { retention_secs }
+  let max_u64 = 18446744073709551615UL
+  let until = if eff_retention > max_u64 - now_unix { max_u64 } else { now_unix + eff_retention }
+  let next_state = match p4::p4_advance_migration(ctx.p4_state, .Completed) {
+    Ok(s) => s
+    Err(e) => return Err(map_p4_error(e))
+  }
+  ctx.p4_state = next_state
+  ctx.archive_until_unix = Some(until)
+  ctx.source_deleted = false
+  ctx.phase = .SourceArchived
+  Ok(LegacyVaultSnapshot::{ ..source, read_only: true, archive_until_unix: Some(until) })
+}

@@ -32,24 +32,27 @@ test "verified_packs R3 P0-1: repeated flush under skew never rebounds deadline"
   let loc2 = vpt_make_locator(vpt_hex64("p01-p2"), vpt_hex64("p01-d2"), 50, 50)
 
   let st = s3_keeping_new(gate, "w1", target, "p01", wall0, mono0)
+  let ttl1 = vp_ttl_for_locator(loc1)
+  let ttl2 = vp_ttl_for_locator(loc2)
   debug_assert(st.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "record loc1")
-  // Mono jumps +2h while wall jumps +1h -> first flush tightens loc1 to 22h left in memory too.
+  // Mono jumps +2h while wall jumps +1h -> first flush tightens loc1 to (ttl1 - 2h) left in memory too.
   let wall1 = wall0 + 3600000L
   let mono1 = mono0 + 7200000L
   let st1 = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall1, mono1, st.verified_packs, boot_id=Some("boot-1"), proc_id="proc-1")
   debug_assert(st1 is VerifiedPacksWriteStatus::Written, "flush 1 ok")
-  debug_assert(st.verified_packs.packs[loc1].expires_at_wall_ms == wall1 + LIVE_VERIFIED_PACKS_TTL_MS - 7200000L, "flush 1 tightened memory wall deadline")
+  debug_assert(st.verified_packs.packs[loc1].expires_at_wall_ms == wall1 + ttl1 - 7200000L, "flush 1 tightened memory wall deadline")
   // Second flush 100ms later after adding loc2 MUST keep loc1 tightened (no rebound!).
   let wall2 = wall1 + 100L
   let mono2 = mono1 + 100L
   debug_assert(st.verified_packs.record(loc2, e2, mono2, now_wall_ms=wall2), "record loc2")
   let st2 = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall2, mono2, st.verified_packs, boot_id=Some("boot-1"), proc_id="proc-1")
   debug_assert(st2 is VerifiedPacksWriteStatus::Written, "flush 2 ok")
-  // Reboot onto boot-2 at wall0 + 23.5h: loc1 MUST be expired, loc2 MUST still be valid!
-  let st_r = s3_keeping_new(gate, "w1", target, "p01-r", wall0 + 84600000L, 500L)
-  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 84600000L, 500L, st_r, boot_id=Some("boot-2"), proc_id="proc-2")
-  debug_assert(!st_r.verified_packs.packs.contains(loc1), "loc1 expired by 23.5h after VM reboot (no rebound)")
-  debug_assert(st_r.verified_packs.covers(loc2, [h2], 500L), "loc2 still valid")
+  // Reboot onto boot-2 at wall1 + ttl1 - 7200000L (exact tightened loc1 deadline): loc1 MUST be expired!
+  let check_wall = wall1 + ttl1 - 7200000L
+  let st_r = s3_keeping_new(gate, "w1", target, "p01-r", check_wall, 500L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, check_wall, 500L, st_r, boot_id=Some("boot-2"), proc_id="proc-2")
+  debug_assert(!st_r.verified_packs.packs.contains(loc1), "loc1 expired at tightened deadline after VM reboot (no rebound)")
+  debug_assert(st_r.verified_packs.covers(loc2, [h2], 500L) == (check_wall < wall2 + ttl2), "loc2 matches its own jittered deadline")
   let _ = h1
   rig.close()
 }

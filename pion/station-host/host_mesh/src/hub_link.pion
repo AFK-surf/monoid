@@ -119,6 +119,7 @@ struct HubRuntime {
   mut durable_cursor_loaded : Bool
   mut durable_cursor_key : String
   mut durable_cursor_store_gen : Int64
+  mut preload : Option[HubPreload]
   // Blocked inbox entries `(ws, seq, msg_id)` whose durable pending barrier failed to persist.
   // Flushed back into `hub_inbox_pending` in `hub_load_durable_cursor` before halt can lift.
   mut unpersisted_blocked : Array[(String, String, Int64, String)]
@@ -140,6 +141,7 @@ struct HubRuntime {
   idle_ms : Int64
   clock_ms : Option[() -> Int64]
   mut inbox_db_ms : Int64
+  mut hub_preload_ms : Int64
   mut sync_carried_dirty : Bool
   mut sync_carried_dirty_secs : Int64
   mut sync_carried_rosters_dirty : Bool
@@ -172,8 +174,8 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), durable_cursor_loaded: false, durable_cursor_key: "", durable_cursor_store_gen: -1L, unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
-    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L,
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), durable_cursor_loaded: false, durable_cursor_key: "", durable_cursor_store_gen: -1L, preload: None, unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L, hub_preload_ms: 0L,
     sync_carried_dirty: false, sync_carried_dirty_secs: 0L, sync_carried_rosters_dirty: false, sync_notify_memory: [],
     sync_ways_dirty: false, sync_ways_dirty_now: 0L, sync_ways_dirty_secs: 0L,
     sync_marks_dirty: false,
@@ -249,6 +251,7 @@ fn HubRuntime::invalidate_durable_cursor(self : HubRuntime) -> Unit {
   self.durable_cursor_loaded = false
   self.durable_cursor_key = ""
   self.durable_cursor_store_gen = -1L
+  self.preload = None
 }
 
 fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
@@ -288,16 +291,8 @@ fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
     }
     self.hub.unpersisted_blocked = []
   }
-  match self.hub.inbox_store.load_cursor(hub_id, station_id) {
-    Ok((sql_epoch, sql_last)) => {
-      if sql_epoch > self.hub.machine.cursor.epoch {
-        self.hub.machine.cursor.epoch = sql_epoch
-      }
-      if sql_last > self.hub.machine.cursor.last_inbox_seq {
-        self.hub.machine.cursor.last_inbox_seq = sql_last
-      }
-      self.hub.machine.inbox.set_acked(sql_last)
-    }
+  let (sql_epoch, sql_last) = match self.hub.inbox_store.load_cursor(hub_id, station_id) {
+    Ok(pair) => pair
     Err(e) => {
       // Fail closed: halt inbox intake and reconnect until durable cursor recovery succeeds.
       self.hub_inbox_halt("Hub inbox cursor load failed: " + e, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L)
@@ -306,19 +301,16 @@ fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
   }
   match self.hub.inbox_store.load_pending_ws_entries(hub_id, station_id) {
     Ok(pending) => {
-      let seqs : Array[Int64] = []
-      let unreplayed : Array[(Int64, String)] = []
       let held : Array[(Int64, String)] = []
       for one in pending { held.push((one.0, one.1)) }
       if !self.hub_inbox_drop_left(held, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L) { return false }
-      for i in 0..<pending.length() {
-        let (pseq, pws, pmsg_id) = pending[i]
-        if self.hub_left(pws) { continue }
-        seqs.push(pseq)
-        unreplayed.push((pseq, pws))
-        self.hub.machine.inbox.note_msg_id(pseq, pws, pmsg_id)
-      }
-      self.hub.machine.inbox.set_blocked(seqs)
+      let unreplayed = hub_apply_cursor_and_pending(
+        self.hub.machine,
+        sql_epoch,
+        sql_last,
+        pending,
+        fn(ws : String) -> Bool { self.hub_left(ws) },
+      )
       self.hub.unreplayed = unreplayed
       self.hub.unreplayed_at = 0
       self.hub.durable_cursor_loaded = true
@@ -468,16 +460,8 @@ fn Plane::flush_hub_sync_dirty(self : Plane, refresh_rescue~ : Bool = true) -> U
   }
 }
 
-fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : Bool = true, refresh_rescue~ : Bool = true) -> Unit {
-  self.flush_hub_sync_dirty(refresh_rescue=refresh_rescue)
-  self.mark_marks_sync_dirty()
-  // (a peer back on the roster is asked at once; the records' backoffs stand)
-  self.hub.records.dirty = true
-  if recheck_hub {
-    self.hub_recheck(secs)
-  }
+fn Plane::hub_effective_config(self : Plane, secs : Int64) -> (Option[(station_mesh::HubSettings, Bool)], Array[String], String) {
   let h = self.hub
-  if h.sleep_committed { return }
   let cfg = match (h.fs.read_text)(h.config_path) { Ok(Some(raw)) => decoded(raw); _ => base_codec::json_null() }
   let store = self.client.store
   let cloud = match store.state {
@@ -498,6 +482,45 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : 
     Some((cfg, managed)) => cfg.url + "\n" + cfg.token.unwrap_or("") + "\n" + managed.to_string() + cfg.mode + cfg.fallback.to_string() + workspaces.join(",")
     None => ""
   }
+  (info, workspaces, word)
+}
+
+fn hub_cursor_paths(data : String, station_id : String, hub_url : String) -> (String, String) {
+  let tag = crypto::sha256_hex((station_id + "\n" + hub_url).to_bytes()).slice(0, 16)
+  let legacy_tag = crypto::sha256_hex(hub_url.to_bytes()).slice(0, 16)
+  (
+    data + "/mesh/hub-cursor-" + tag + ".json",
+    data + "/mesh/hub-cursor-" + legacy_tag + ".json",
+  )
+}
+
+fn HubRuntime::read_cursor_file(self : HubRuntime, station_id : String, path : String, legacy_path : String) -> station_mesh::HubCursor {
+  match (self.fs.read_text)(path) {
+    Ok(Some(text)) => hub_cursor_parse_for_station(text, station_id, false).unwrap_or(station_mesh::HubCursor::empty())
+    _ => {
+      // Migrate legacy URL-only cursor ONLY if it explicitly names this same station identity.
+      match (self.fs.read_text)(legacy_path) {
+        Ok(Some(legacy_text)) => hub_cursor_parse_for_station(legacy_text, station_id, true).unwrap_or(station_mesh::HubCursor::empty())
+        _ => station_mesh::HubCursor::empty()
+      }
+    }
+  }
+}
+
+fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : Bool = true, refresh_rescue~ : Bool = true) -> Unit {
+  self.flush_hub_sync_dirty(refresh_rescue=refresh_rescue)
+  self.mark_marks_sync_dirty()
+  // (a peer back on the roster is asked at once; the records' backoffs stand)
+  self.hub.records.dirty = true
+  if recheck_hub {
+    self.hub_recheck(secs)
+  }
+  let h = self.hub
+  // Strictly single-use: consume any pre-gate preload snapshot even on early returns.
+  let pre = if h.handle.is_none() { h.preload } else { None }
+  h.preload = None
+  if h.sleep_committed { return }
+  let (info, workspaces, word) = self.hub_effective_config(secs)
   let at = h.now_ms(now)
   let configured = info.is_some()
   if h.word == word && h.hub_configured == configured {
@@ -540,28 +563,33 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : 
   match h.settings {
     Some(cfg) => {
       let station_id = self.client.key.id
-      let tag = crypto::sha256_hex((station_id + "\n" + cfg.url).to_bytes()).slice(0, 16)
-      let path = h.data + "/mesh/hub-cursor-" + tag + ".json"
+      let (path, legacy_path) = hub_cursor_paths(h.data, station_id, cfg.url)
       if path != h.cursor_path || h.cursor_station_id != station_id {
-        let legacy_tag = crypto::sha256_hex(cfg.url.to_bytes()).slice(0, 16)
-        let legacy_path = h.data + "/mesh/hub-cursor-" + legacy_tag + ".json"
-        let cursor = match (h.fs.read_text)(path) {
-          Ok(Some(text)) => hub_cursor_parse_for_station(text, station_id, false).unwrap_or(station_mesh::HubCursor::empty())
-          _ => {
-            // Migrate legacy URL-only cursor ONLY if it explicitly names this same station identity.
-            match (h.fs.read_text)(legacy_path) {
-              Ok(Some(legacy_text)) => hub_cursor_parse_for_station(legacy_text, station_id, true).unwrap_or(station_mesh::HubCursor::empty())
-              _ => station_mesh::HubCursor::empty()
+        let cache_key = h.durable_cursor_cache_key(station_id)
+        let store_gen = h.inbox_store.generation
+        match self.hub_take_matching_preload(pre, word, path, cache_key, store_gen) {
+          Some(snap) => {
+            h.cursor_path = path
+            h.cursor_station_id = station_id
+            h.hello_sent_seq = 0L
+            h.machine = snap.machine
+            h.unreplayed = snap.unreplayed
+            h.unreplayed_at = 0
+            h.durable_cursor_loaded = true
+            h.durable_cursor_key = cache_key
+            h.durable_cursor_store_gen = store_gen
+          }
+          None => {
+            let cursor = h.read_cursor_file(station_id, path, legacy_path)
+            h.cursor_path = path
+            h.cursor_station_id = station_id
+            h.hello_sent_seq = 0L
+            h.invalidate_durable_cursor()
+            h.machine = station_mesh::HubLinkMachine::new(cursor)
+            if !self.hub_load_durable_cursor() {
+              self.said.push("Hub inbox halted on cursor/pending recovery failure")
             }
           }
-        }
-        h.cursor_path = path
-        h.cursor_station_id = station_id
-        h.hello_sent_seq = 0L
-        h.invalidate_durable_cursor()
-        h.machine = station_mesh::HubLinkMachine::new(cursor)
-        if !self.hub_load_durable_cursor() {
-          self.said.push("Hub inbox halted on cursor/pending recovery failure")
         }
         // Detach only reply waiters; any executing worker keeps its immutable `PeerRequest.hub_inbox_scope`.
         h.inbound.clear()

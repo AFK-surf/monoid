@@ -1850,9 +1850,11 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
         }
       }, loc="src/controls/menu_node.pion@ui")
       into.box(fn(w) {
-        if clip_label {
+        let keeps_end = signals::untracked(fn() { item().keeps_end })
+        if clip_label || keeps_end {
           w.shrink(.Is(1.0), loc="src/controls/menu_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/menu_node.pion@ui").cuts(.Is(true), loc="src/controls/menu_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/menu_node.pion@ui") |> ignore
         }
+        if keeps_end { w.cut_middle(.Is(true), loc="src/controls/menu_node.pion@ui") |> ignore }
         w
         // (its words' look read once as the row is made (the theme's type scale; a menu lives as long as it is open):
         // a creation snapshot, untracked, as [STRICT_READ_UNTRACKED] asks)

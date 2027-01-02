@@ -1,10 +1,12 @@
 // Parity test for `station/test/front-wire-golden.test.ts:25-84`:
 // Loads shared `station/test/front-wire-golden.json` and verifies:
 // 1. All 32 distinct ops, close/conn.close invariants, compat >= 4, required rejected entries.
-// 2. Live `Plane::front_ask` on `FrontLink` produces byte-for-byte identical NDJSON frames for all 32 ops.
+// 2. Decoded `front_wire::FrontAsk` sent through live `Plane::front_ask` on `FrontLink` produces
+//    byte-for-byte identical NDJSON frames for all 32 ops.
 // 3. Live `Plane::front_issue` for `iroh.publicRelays` and `iroh.setRelayEntries` matches golden wire frames.
 
 import "base_codec"
+import "front_wire"
 import "mesh_door"
 import "station_common"
 import "station_sys"
@@ -87,18 +89,11 @@ test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte ide
     if op == "conn.close" {
       debug_assert(base_codec::json_get(parsed, "conn").is_some(), "conn.close must carry conn")
     }
-    let rest : Array[(String, base_codec::Json)] = []
-    match parsed {
-      base_codec::Json::Obj(fs) => {
-        for kv in fs {
-          if kv.0 != "id" && kv.0 != "op" {
-            rest.push(kv)
-          }
-        }
-      }
-      _ => panic(name + ": wire must be object")
+    let ask = match front_wire::decode_ask(parsed) {
+      Ok(a) => a
+      Err(e) => panic(name + ": decode_ask failed: " + e)
     }
-    plane.front_ask((i + 1).to_int64(), op, rest)
+    plane.front_ask((i + 1).to_int64(), ask)
     let emitted = front.queue[i].trim()
     debug_assert(emitted == wire, "wire mismatch for '" + name + "': got " + emitted + " want " + wire)
   }
@@ -220,18 +215,11 @@ test "parity(front-wire-golden): live Unix domain socket captures all 32 golden 
       Ok(v) => v
       Err(e) => panic("parse wire: " + e)
     }
-    let rest : Array[(String, base_codec::Json)] = []
-    match parsed {
-      base_codec::Json::Obj(fs) => {
-        for kv in fs {
-          if kv.0 != "id" && kv.0 != "op" {
-            rest.push(kv)
-          }
-        }
-      }
-      _ => panic("wire not object")
+    let ask = match front_wire::decode_ask(parsed) {
+      Ok(a) => a
+      Err(e) => panic("decode_ask: " + e)
     }
-    plane.front_ask((i + 1).to_int64(), op, rest)
+    plane.front_ask((i + 1).to_int64(), ask)
   }
 
   // Pump until server captures all 32 NDJSON lines and FrontLink receives all 32 replies.

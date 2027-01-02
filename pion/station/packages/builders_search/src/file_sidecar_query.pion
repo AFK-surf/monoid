@@ -347,6 +347,7 @@ pub fn query_file_sidecar(
   listable~ : (String) -> Bool = fn(_p : String) -> Bool { true },
   watch_overflow~ : Bool = false,
   watch_capped~ : Bool = false,
+  only_meta_capped~ : Option[Array[Bool]] = None,
   wait_ms~ : Int = FILE_SIDECAR_QUERY_WAIT_MS,
   open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
 ) -> FileSidecarLookup {
@@ -398,6 +399,7 @@ pub fn query_file_sidecar(
   let global_roots : Array[String] = []
   let mut max_chunk = -1L
   let mut meta_capped = false
+  let mut format_v2 = false
   let mut name_scan_capped = false
   let mut content_cands_capped = false
   let mut overflow_rows_capped = false
@@ -424,7 +426,7 @@ pub fn query_file_sidecar(
       return Ok(Some("format_version"))
     }
     if fv == Some("2") {
-      meta_capped = true
+      format_v2 = true
     }
     if meta.get("ready") != Some("1") {
       return Ok(Some("not_ready"))
@@ -864,10 +866,12 @@ pub fn query_file_sidecar(
   if out_paths.length() > hit_target {
     left = true
   }
-  let source_incomplete = meta_capped || watch_overflow || name_scan_capped || content_cands_capped || overflow_rows_capped || content_verify_capped
+  let other_incomplete = format_v2 || watch_overflow || name_scan_capped || content_cands_capped || overflow_rows_capped || content_verify_capped
+  let source_incomplete = meta_capped || other_incomplete
   let cut = timed_out || (source_incomplete && out_paths.length() < hit_target) || (watch_capped && out_paths.length() == 0)
   if cut || source_incomplete || watch_capped {
     left = true
   }
+  match only_meta_capped { Some(o) => o.push(meta_capped && !other_incomplete && !timed_out); None => () }
   FileSidecarLookup::Hits(out_paths, left, cut, source_incomplete)
 }

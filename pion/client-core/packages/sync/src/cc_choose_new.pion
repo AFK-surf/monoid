@@ -588,13 +588,14 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   }
   set("kept", base_codec::json_str(kept_single))
   set("any", base_codec::json_bool(any))
-  let allowlisted = choose_allowlisted(online)
+  let chat_online = self.choose_chat_online(scope_ws, online)
+  let allowlisted = choose_allowlisted(chat_online)
   self.overview_cache.page_pool = None
-  let (auto_pool, auto_mode) = self.choose_target_pool(scope_ws, target, online, page=Some(scope_ws))
+  let (auto_pool, auto_mode) = self.choose_target_pool(scope_ws, target, chat_online, page=Some(scope_ws))
   let pool_count = if auto_mode {
     auto_pool.length()
   } else {
-    self.choose_auto_pool(online, allowlisted).length()
+    self.choose_auto_pool(chat_online, allowlisted).length()
   }
   set("autoPoolCount", base_codec::json_int(pool_count))
   let (binds_model, binds_stations) = match picked { Some((p, _)) => present::preset_binds(p); None => (None, None) }
@@ -647,7 +648,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     // gives way to the first up.
     let held_id = present::station_target_single(target).unwrap_or(raw_kept)
     let held = self.choose_held(scope_ws, kept=held_id)
-    station = match held { Some(h) => Some(h); None => if shown_base.length() > 0 { Some(shown_base[0]) } else { None } }
+    let chat_shown = self.choose_chat_online(scope_ws, shown_base)
+    station = match held { Some(h) => Some(h); None => if chat_shown.length() > 0 { Some(chat_shown[0]) } else { None } }
     let down = match held { Some(h) => !present::cj_true(h, "online"); None => false }
     set("down", base_codec::json_bool(down))
     let single_unavailable = match target {
@@ -1026,14 +1028,15 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
     Ok((up, _)) => up
     Err(_) => return Err(i18n::tr(self.lang, "core-logic.choose.error.no_stations_yet"))
   }
+  let chat_online = self.choose_chat_online(scope_ws, online)
   let picked = self.choose_picked_one(scope_ws)
   let target = self.choose_effective_target(scope_ws, picked)
-  let (pool, auto) = self.choose_target_pool(scope_ws, target, online)
+  let (pool, auto) = self.choose_target_pool(scope_ws, target, chat_online)
   let current = if auto {
     self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _)) => present::preset_binds(p).0; None => None })
   } else {
     let held_id = present::station_target_single(target).unwrap_or(self.choose_kept(scope_ws))
-    match self.choose_held(scope_ws, kept=held_id) { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
+    match self.choose_held(scope_ws, kept=held_id) { Some(h) => Some(h); None => if chat_online.length() > 0 { Some(chat_online[0]) } else { None } }
   }
   match current {
     Some(c) => Ok(row_text(c, "id"))
@@ -1086,6 +1089,17 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   self.overview_cache.new_chat_runs += 1
+  if scope_ws.length() > 0 && self.can_read_workspace(scope_ws) {
+    let _ = store::preload_workspace_prefs(self.db, scope_ws, [
+      "choice:preset",
+      "choice:last",
+      "choice:auto",
+      "choice:frequent",
+      "choice:presetUsage",
+      "choice:presetProjects",
+      "presetRecords",
+    ])
+  }
   // (its workspace's record parsed once, and its stations' rows made once, for the whole page; the stations whose
   // overview it read noted, so that what another says tells it only its row: `new_chat_read`)
   let (out, read) = self.noting_overview_reads(fn() -> Option[protocol::CoreEvent] {

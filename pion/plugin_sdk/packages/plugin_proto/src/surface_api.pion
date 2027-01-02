@@ -99,7 +99,8 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
     "hooks" => [ga(1L, 0L)]
     // (`v1alpha2` adds a view's own requests and its person's sign-in: `views_reach_out`)
     "views.sidebar_applet" | "views.main_page" => [alpha(1L, 1L), alpha(1L, 2L)]
-    "views.chat_list" => [alpha(1L, 1L)]
+    // (`v1alpha2` adds `timeOverlap` / `needsHuman` / `activeOnly` / `people` / `states` / `stations` queries and pre-pagination `summary` metadata)
+    "views.chat_list" => [alpha(1L, 1L), alpha(1L, 2L)]
     // (`v1alpha2` adds what a member's app asks a chat's plugin, `OP_CHAT_ASK`, and is shown by it, `ChatShow`)
     "chat" => [alpha(1L, 1L), alpha(1L, 2L)]
     // (`v1alpha2` and `v1.0` add resident ConnectDriver v2, non-blocking HTTP long-poll, binary WS, zero-copy media, and `OP_CONNECT_VERIFY`)

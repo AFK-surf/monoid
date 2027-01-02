@@ -124,6 +124,14 @@ test "upkeep_rename_status succeeds on real directory and returns non-transient 
   let _ = src.length()
   debug_assert(enoent_rc == -1, "ENOENT returns -1 (non-transient), got " + enoent_rc.to_string())
 
-  let _ = station_sys::rmdir(dst)
+  let (chk_rc, chk_err) = upkeep_rename_checked(missing, src)
+  debug_assert(chk_rc == -1 && chk_err > 0, "upkeep_rename_checked reports raw error on ENOENT")
+  let (ok2_rc, ok2_err) = upkeep_rename_checked(dst, src)
+  debug_assert(ok2_rc == 0 && ok2_err == 0, "upkeep_rename_checked clears error on success")
+  debug_assert(rename_perm_err_label(0) == "EPERM", "zero code keeps plain EPERM")
+  debug_assert(rename_perm_err_label(5) == "EPERM(5)", "Win32 ERROR_ACCESS_DENIED formatted")
+  debug_assert(rename_perm_err_label(32) == "EPERM(32)", "Win32 ERROR_SHARING_VIOLATION formatted")
+
+  let _ = station_sys::rmdir(src)
   let _ = station_sys::rmdir(dir)
 }

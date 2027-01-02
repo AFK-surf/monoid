@@ -24,10 +24,13 @@ struct RemoteWaiting {
 ///|
 /// Those of station `address` now. Followed.
 fn remote_waiting_phones(src : sfbase::Source, address : String) -> Array[RemoteWaiting] {
-  let phones = settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "phones")
+  let phones : Array[core_bus::TypedWaitingPhone] = match sfbase::screens_view_of(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value) {
+    Some(sv) => match sv.phones { Some(ps) => ps.items.to_array(); None => [] }
+    None => []
+  }
   let out : Array[RemoteWaiting] = []
   for i, p in phones {
-    out.push(RemoteWaiting::{ key: "w/" + address + "/" + i.to_string(), name: settings::text(Some(p), "name"), line: settings::text(Some(p), "line") })
+    out.push(RemoteWaiting::{ key: "w/" + address + "/" + i.to_string(), name: p.name, line: p.line })
   }
   out
 }

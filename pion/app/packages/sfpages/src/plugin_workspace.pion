@@ -123,9 +123,25 @@ fn plugin_grant_note(key : String, params : Array[String]) -> String {
         other => sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", other), ("size", size)])
       }
     }
-    // ([key, label, hosts joined by commas])
-    "secret.inject" if params.length() >= 3 =>
-    sf::t("web-pages.plugins.ws.perm.secretInjectNote", args=[("label", if params[1] != "" { params[1] } else { params[0] }), ("hosts", params[2].split(",").join(sep))])
+    // ([key, label, hosts joined by commas] or [..., path] / [..., path, jsonField] for json_body)
+    "secret.inject" if params.length() >= 3 => {
+      let label = if params[1] != "" { params[1] } else { params[0] }
+      let hosts = params[2].split(",").join(sep)
+      let extra = if params.length() >= 4 {
+        let path = params[3]
+        let field = if params.length() >= 5 { params[4] } else { "" }
+        if path != "" {
+          " (" + settings::said_with(path, field) + ")"
+        } else if field != "" {
+          " (" + field + ")"
+        } else {
+          ""
+        }
+      } else {
+        ""
+      }
+      sf::t("web-pages.plugins.ws.perm.secretInjectNote", args=[("label", label), ("hosts", hosts + extra)])
+    }
     // ([key, label, site, hosts joined by commas])
     "secret.signin" if params.length() >= 4 => sf::t("web-pages.plugins.ws.perm.secretSigninNote", args=[("site", params[2]), ("hosts", params[3].split(",").join(sep))])
     // ([key, label])
@@ -168,17 +184,26 @@ fn plugin_station_up(rows : Array[core_bus::TypedStationRow], station : String) 
 /// The member of the workspace whose account is `sub` (a plugin's `installedBy`), by their name, else their email;
 /// `sub` where the workspace lists no such member.
 fn plugin_member_name(core : settings::Core, here : settings::Here, sub : String) -> String {
-  for m in settings::items(settings::workspace_view(core, here).value, "members") {
-    if settings::text(Some(m), "sub") == sub {
-      return match settings::text(Some(m), "name") {
-        "" =>
-        match settings::text(Some(m), "email") {
-          "" => sub
-          e => e
+  match settings::workspace_typed_of(core, here) {
+    Some(w) =>
+    match w.members {
+      Some(ms) => {
+        for m in ms.items {
+          if core_bus::bus_obj_str(m, "sub") == sub {
+            return match core_bus::bus_obj_str(m, "name") {
+              "" =>
+              match core_bus::bus_obj_str(m, "email") {
+                "" => sub
+                e => e
+              }
+              n => n
+            }
+          }
         }
-        n => n
       }
+      None => ()
     }
+    None => ()
   }
   sub
 }

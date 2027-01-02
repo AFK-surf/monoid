@@ -3,6 +3,8 @@
 // 2^53-1, `-0`, a fraction or an exponent. A safe integer is read with no text kept (no slice, no `strtod`) and written
 // from its double.
 
+import "json"
+
 pub enum Json {
   Null
   Bool(Bool)
@@ -1052,5 +1054,174 @@ pub fn parse_int64_str(text : String) -> Option[Int64] {
     Some(acc)
   } else {
     Some(-acc)
+  }
+}
+
+fn utf8_seq_len(s : String, i : Int, n : Int) -> Int {
+  let c = s.code_unit_at(i)
+  let (len, lo, hi) = if (c >= 0xE1 && c <= 0xEC) || (c >= 0xEE && c <= 0xEF) {
+    (3, 0x80, 0xBF)
+  } else if c >= 0xC2 && c <= 0xDF {
+    (2, 0x80, 0xBF)
+  } else if c == 0xE0 {
+    (3, 0xA0, 0xBF)
+  } else if c == 0xED {
+    (3, 0x80, 0x9F)
+  } else if c == 0xF0 {
+    (4, 0x90, 0xBF)
+  } else if c >= 0xF1 && c <= 0xF3 {
+    (4, 0x80, 0xBF)
+  } else if c == 0xF4 {
+    (4, 0x80, 0x8F)
+  } else {
+    return 0
+  }
+  if i + len > n { return 0 }
+  let c1 = s.code_unit_at(i + 1)
+  if c1 < lo || c1 > hi { return 0 }
+  if len >= 3 && (s.code_unit_at(i + 2) & 0xC0) != 0x80 { return 0 }
+  if len == 4 && (s.code_unit_at(i + 3) & 0xC0) != 0x80 { return 0 }
+  len
+}
+
+/// Returns `s` unchanged (zero allocation) when well-formed UTF-8, or replaces each
+/// invalid byte with U+FFFD to match `std/json::write_json_string`.
+pub fn compact_utf8(s : String) -> String {
+  let n = s.length()
+  let mut out : Option[StringBuilder] = None
+  let mut run_start = 0
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c < 0x80 {
+      if n - i < 16 {
+        while i < n && s.code_unit_at(i) < 0x80 { i += 1 }
+        continue
+      }
+      let j = simd_find_ascii_special2_str(s, i, n, 0, 0)
+      if j < 0 { break }
+      i = if j == i { i + 1 } else { j }
+      continue
+    }
+    let len = utf8_seq_len(s, i, n)
+    if len > 0 {
+      i += len
+      continue
+    }
+    let sb = match out {
+      Some(b) => b
+      None => {
+        let b = StringBuilder::with_capacity(n + 4)
+        out = Some(b)
+        b
+      }
+    }
+    sb.write_substring(s, run_start, i)
+    sb.write_char((0xFFFD).unsafe_to_char())
+    i += 1
+    run_start = i
+  }
+  match out {
+    Some(sb) => {
+      sb.write_substring(s, run_start, n)
+      sb.to_string()
+    }
+    None => s
+  }
+}
+
+/// Sanitizes dynamic object keys with `compact_utf8` and deduplicates them in first-seen
+/// order with last-value-wins semantics (linear scan below `OBJ_SCAN_MOST`, map past it).
+pub fn json_dedup_fields[V](fields : Array[(String, V)]) -> Array[(String, V)] {
+  let n = fields.length()
+  if n == 0 { return fields }
+  if n == 1 { return [(compact_utf8(fields[0].0), fields[0].1)] }
+  let out : Array[(String, V)] = Array::with_capacity(n)
+  let mut seen : Option[Map[String, Int]] = None
+  for f in fields {
+    let k = compact_utf8(f.0)
+    if seen is None && out.length() < OBJ_SCAN_MOST {
+      let mut hit = -1
+      for i in 0..<out.length() {
+        if out[i].0 == k {
+          hit = i
+          break
+        }
+      }
+      if hit >= 0 { out[hit] = (k, f.1) } else { out.push((k, f.1)) }
+      continue
+    }
+    let m = match seen {
+      Some(m) => m
+      None => {
+        let m : Map[String, Int] = Map::new()
+        for i in 0..<out.length() { m.set(out[i].0, i) }
+        seen = Some(m)
+        m
+      }
+    }
+    match m.get(k) {
+      Some(i) => out[i] = (k, f.1)
+      None => {
+        m.set(k, out.length())
+        out.push((k, f.1))
+      }
+    }
+  }
+  out
+}
+
+/// JSON tree builder that omits object fields whose value is `Null` (including `NaN`/`±Inf`)
+/// in one pass while keeping `Null` array elements.
+pub struct CompactJson {
+  pub j : Json
+}
+
+pub impl json::TreeBuild for CompactJson {
+  fn tree_null() -> CompactJson { CompactJson::{ j: Json::Null } }
+  fn tree_bool(v : Bool) -> CompactJson { CompactJson::{ j: Json::Bool(v) } }
+  fn tree_int(v : Int) -> CompactJson { CompactJson::{ j: json_int(v) } }
+  fn tree_int64(v : Int64) -> CompactJson { CompactJson::{ j: json_int64(v) } }
+  fn tree_double(v : Double) -> CompactJson {
+    if is_nan_or_inf(v) { return CompactJson::{ j: Json::Null } }
+    let sb = StringBuilder::new()
+    json::write_json_double(sb, v)
+    CompactJson::{ j: Json::Num(v, sb.to_string()) }
+  }
+  fn tree_string(v : String) -> CompactJson { CompactJson::{ j: Json::Str(v) } }
+  fn tree_array(items : Array[CompactJson]) -> CompactJson {
+    let out : Array[Json] = Array::with_capacity(items.length())
+    for x in items { out.push(x.j) }
+    CompactJson::{ j: Json::Arr(out) }
+  }
+  fn tree_object(fields : Array[(String, CompactJson)]) -> CompactJson {
+    let out : Array[(String, Json)] = Array::with_capacity(fields.length())
+    for f in fields { if !(f.1.j is Json::Null) { out.push((f.0, f.1.j)) } }
+    CompactJson::{ j: Json::Obj(out) }
+  }
+}
+
+/// Variant of `CompactJson` that also sanitizes string values via zero-alloc `compact_utf8`
+/// (matching `std/json::write_json_string` byte-for-byte on invalid UTF-8).
+pub struct SanitizedCompactJson {
+  pub j : Json
+}
+
+pub impl json::TreeBuild for SanitizedCompactJson {
+  fn tree_null() -> SanitizedCompactJson { SanitizedCompactJson::{ j: Json::Null } }
+  fn tree_bool(v : Bool) -> SanitizedCompactJson { SanitizedCompactJson::{ j: Json::Bool(v) } }
+  fn tree_int(v : Int) -> SanitizedCompactJson { SanitizedCompactJson::{ j: json_int(v) } }
+  fn tree_int64(v : Int64) -> SanitizedCompactJson { SanitizedCompactJson::{ j: json_int64(v) } }
+  fn tree_double(v : Double) -> SanitizedCompactJson { SanitizedCompactJson::{ j: CompactJson::tree_double(v).j } }
+  fn tree_string(v : String) -> SanitizedCompactJson { SanitizedCompactJson::{ j: Json::Str(compact_utf8(v)) } }
+  fn tree_array(items : Array[SanitizedCompactJson]) -> SanitizedCompactJson {
+    let out : Array[Json] = Array::with_capacity(items.length())
+    for x in items { out.push(x.j) }
+    SanitizedCompactJson::{ j: Json::Arr(out) }
+  }
+  fn tree_object(fields : Array[(String, SanitizedCompactJson)]) -> SanitizedCompactJson {
+    let out : Array[(String, Json)] = Array::with_capacity(fields.length())
+    for f in fields { if !(f.1.j is Json::Null) { out.push((f.0, f.1.j)) } }
+    SanitizedCompactJson::{ j: Json::Obj(out) }
   }
 }

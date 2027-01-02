@@ -563,6 +563,7 @@ fn ClientCore::jobs_for_station(
     Some(e) => e
     None => return ([], false)
   }
+  if !ev.has_authoritative_jobs() { let _ = self.finish_resumed_jobs_hydrate(station, push=false) }
   if ev.has_authoritative_jobs() {
     return (ev.authoritative_jobs_snapshot(), true)
   }

@@ -750,24 +750,24 @@ test "w48 files: the Helper and the walk are given what is left, a spent deadlin
   let clock = [1000L]
   let granted_ms : Array[Int] = []
   let searched = [0]
-  let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], ms : Int) -> Array[String] {
+  let helper = file_search_helper_serial(
+    fn(tops : Array[String], ms : Int) -> Array[String] {
       granted_ms.push(ms)
       clock[0] = 5000L
       tops
     },
-    search: fn(_t : String, _q : String, _m : Int, _p : Array[String], _ms : Int) -> Array[String] {
+    fn(_t : String, _q : String, _m : Int, _p : Array[String], _ms : Int) -> Array[String] {
       searched[0] = searched[0] + 1
       []
     },
-  }
+  )
   let spots = [0]
   let spot = fn(_q : String, _w : Array[String], _m : Int, _t : host_runtime::CancelToken) -> Array[String] {
     spots[0] = spots[0] + 1
     []
   }
-  let _ = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { clock[0] }, spotlight=Some(spot), helper=Some(helper), until_ms=Some(1700L))
-  debug_assert(granted_ms == [700] && searched[0] == 0 && spots[0] == 0, "Helper given what is left, then nothing asked: " + granted_ms.length().to_string() + "/" + searched[0].to_string() + "/" + spots[0].to_string())
+  let (_, st_hl) = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { clock[0] }, spotlight=Some(spot), helper=Some(helper), until_ms=Some(1700L))
+  debug_assert(granted_ms == [700] && searched[0] == 0 && spots[0] == 0 && !st_hl.spot_deadline_hit, "Helper given what is left, then nothing asked: " + granted_ms.length().to_string() + "/" + searched[0].to_string() + "/" + spots[0].to_string())
   // The walk (no Spotlight) stops at the deadline with more left.
   for i in 0..<40 {
     debug_assert(station_sys::mkdir_p(home + "/d" + i.to_string()), "dir")

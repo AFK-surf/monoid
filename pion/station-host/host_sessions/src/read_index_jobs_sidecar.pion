@@ -149,16 +149,9 @@ fn JobsSidecarWorkerState::flush_and_close_db(self : JobsSidecarWorkerState) -> 
 }
 
 fn JobsSidecarWorkerState::close_db_discard(self : JobsSidecarWorkerState) -> Unit {
-  self.clear_synced()
-  self.builder.discard_stage()
+  self.clear_synced(); self.builder.discard_stage()
   match self.db {
-    Some(d) => {
-      if self.builder.sync_off_active {
-        let _ = d.set_synchronous_normal()
-        self.builder.sync_off_active = false
-      }
-      d.close()
-    }
+    Some(d) => { let _ = d.set_no_ckpt_on_close(true); if self.builder.sync_off_active && !d.stop_said() { let _ = d.set_synchronous_normal() }; self.builder.sync_off_active = false; d.close() }
     None => ()
   }
   self.db = None
@@ -329,6 +322,8 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
   disk_free_fn~ : (String) -> Option[Int64] = station_ops::disk_free,
   w_opt~ : Option[World] = None,
   log_fn~ : Option[(String) -> Unit] = None,
+  ro_epoch_only~ : Bool = false,
+  release_main_db~ : Option[() -> Unit] = None,
 ) -> Result[Bool, builders_core::StepError] {
   let read_now_us = fn() -> Int64 {
     match now_us {
@@ -500,18 +495,16 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       }
     }
   }
-  match builders_search::ensure_jobs_sidecar_epoch_installed(main_db) {
+  let epoch_res = match self.check_sidecar_epoch(main_db, ro_epoch_only, self.jobs_epoch_repair_failed, KEY_JOBS_SEARCH_SIDECAR_EPOCH, builders_search::is_jobs_sidecar_epoch_installed_ro, builders_search::ensure_jobs_sidecar_epoch_installed) {
+    Some(r) => r
+    None => { state.close_db(); return Ok(false) }
+  }
+  match epoch_res {
     Ok(()) => ()
     Err(msg) => {
-      if is_busy_msg(msg) {
-        state.close_db()
-        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
-      }
-      state.close_db()
-      emit_jobs_sidecar_build_log(w_opt, log_fn, "skipped", "epoch_error", 0L, 0, 0, 0L, 0L)
-      state.backoff_until_ms = now + JOBS_SIDECAR_RETRY_BASE_MS
-      state.logged_backoff_until = state.backoff_until_ms
-      return Ok(true)
+      if is_busy_msg(msg) { state.close_db(); return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg })) }
+      state.close_db(); emit_jobs_sidecar_build_log(w_opt, log_fn, "skipped", "epoch_error", 0L, 0, 0, 0L, 0L)
+      state.backoff_until_ms = now + JOBS_SIDECAR_RETRY_BASE_MS; state.logged_backoff_until = state.backoff_until_ms; return Ok(true)
     }
   }
   if !station_sys::mkdir_p(dir) {
@@ -547,7 +540,9 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       if !state.active_is_new {
         match builders_search::probe_jobs_sidecar_format_version(state.active_gen_path) {
           Ok(Some(fv)) if fv != builders_search::JOBS_SIDECAR_FORMAT_VERSION && builders_search::jobs_sidecar_format_readable(fv) => {
-            match builders_search::ensure_jobs_sidecar_seal_readonly(state.active_gen_path) {
+            run_opt_release(release_main_db)
+            match builders_search::ensure_jobs_sidecar_seal_readonly(state.active_gen_path, stop_word=Some(self.stop_word)) {
+              Err(msg) if is_sidecar_interrupt_msg(msg) || self.is_history_cancelled() => return Ok(false)
               Err(msg) if is_busy_msg(msg) => return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
               _ => ()
             }
@@ -572,6 +567,7 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       state.open_writer_count = state.open_writer_count + 1
       match builders_search::open_jobs_sidecar_writer_verified(state.active_gen_path, db_path) {
         Ok((d, vdv)) => {
+          if !(unsafe { d.stop_on(sql_db::stop_word_from_id(self.stop_word)) }) { let _ = d.set_no_ckpt_on_close(true); d.close(); return Ok(false) }
           state.db = Some(d)
           state.builder = builders_search::JobsSidecarIndexBuilder::new()
           state.builder.bind_verified(d, vdv)
@@ -608,6 +604,8 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
     builders_search::read_jobs_sidecar_epoch,
     expected_main_file_id=cur_fid,
     clock_us=now_us,
+    stop_word=Some(self.stop_word),
+    release_main_db=release_main_db,
   )
   state.build_verify_count = state.builder.verify_count
   let total_verify_ms = fn() -> Int64 {
@@ -616,6 +614,8 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
   match step_res {
     builders_search::SidecarStepResult::Progress(_, _) => Ok(false)
     builders_search::SidecarStepResult::Done(_, _) => {
+      match release_main_db { Some(f) => f(); None => () }
+      if self.is_history_cancelled() { state.close_db_discard(); return Ok(false) }
       let gen = state.active_gen
       let path = state.active_gen_path
       let was_new = state.active_is_new
@@ -623,7 +623,8 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       if was_new && state.builder.sync_off_active {
         match sc_db.set_synchronous_normal() {
           Ok(_) => state.builder.sync_off_active = false
-          Err(_) => {
+          Err(e) => {
+            if self.is_history_cancelled() || is_sidecar_interrupt_msg(e.message) { state.close_db_discard(); return Ok(false) }
             emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "sidecar_error", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), total_verify_ms())
             return Ok(state.rebuild(dir, now, true))
           }
@@ -637,7 +638,7 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
         let vt0 = read_now_us()
         state.builder.verify_count = state.builder.verify_count + 1
         state.build_verify_count = state.builder.verify_count
-        let v_res = builders_search::verify_jobs_sidecar_integrity_dv(sc_db)
+        let v_res = builders_search::verify_jobs_sidecar_integrity_dv(sc_db, stop_word=Some(self.stop_word))
         let v_dt = (read_now_us() - vt0) / 1000L
         if v_dt > 0L { state.build_verify_ms = state.build_verify_ms + v_dt }
         verify_ms = total_verify_ms()
@@ -650,12 +651,14 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
             verified_dv_opt = Some(vdv)
             builders_search::clear_sidecar_suspect_if_fid(path, pre_fid)
           }
+          Err(e) if is_sidecar_interrupt_msg(e) || self.is_history_cancelled() => { state.close_db_discard(); return Ok(false) }
           _ => {
             emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "corrupt_sidecar", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
             return Ok(state.rebuild(dir, now, true))
           }
         }
       }
+      if self.is_history_cancelled() { state.close_db_discard(); return Ok(false) }
       let exp_dv = match verified_dv_opt {
         Some(v) => v
         None => {
@@ -668,6 +671,7 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       let snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_db) {
         Ok(s) => s
         Err(reason) => {
+          if self.is_history_cancelled() || is_sidecar_interrupt_msg(reason) { state.close_db_discard(); return Ok(false) }
           emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", reason, gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
           return Ok(state.rebuild(dir, now, true))
         }
@@ -676,9 +680,10 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
         state.ckpt_count = state.ckpt_count + 1
         state.fsync_count = state.fsync_count + 1
       }
-      let (st_fid, st_sz, st_mt) = match builders_search::publish_jobs_sidecar_seal_checked(sc_db, path, exp_dv, snap.meta_crc, skip_ckpt_fsync~) {
+      let (st_fid, st_sz, st_mt) = match builders_search::publish_jobs_sidecar_seal_checked(sc_db, path, exp_dv, snap.meta_crc, skip_ckpt_fsync~, stop_word=Some(self.stop_word)) {
         Ok(t) => t
         Err(reason) => {
+          if self.is_history_cancelled() || is_sidecar_interrupt_msg(reason) { state.close_db_discard(); return Ok(false) }
           let is_corrupt = reason == "external_write" || reason == "corrupt_sidecar"
           let need_rebuild = was_new || is_corrupt || reason == "sidecar_file_drifted"
           emit_jobs_sidecar_build_log(w_opt, log_fn, if need_rebuild { "rebuild" } else { "incremental" }, reason, gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
@@ -693,8 +698,10 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
         }
       }
       state.close_db()
+      if self.is_history_cancelled() { state.clear_active_gen(); return Ok(false) }
       builders_search::mark_sidecar_verified(path, st_fid)
       if was_new {
+        if self.is_history_cancelled() { state.clear_active_gen(); return Ok(false) }
         match write_jobs_sidecar_current_atomic(dir, gen) {
           Ok(()) => ()
           Err(msg) => {
@@ -744,6 +751,7 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       Ok(true)
     }
     builders_search::SidecarStepResult::NeedsRebuild(reason) => {
+      if self.is_history_cancelled() || is_sidecar_interrupt_msg(reason) { state.close_db_discard(); return Ok(false) }
       emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", reason, state.active_gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), total_verify_ms())
       Ok(state.rebuild(dir, now, sidecar_corruption(reason)))
     }
@@ -756,14 +764,13 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
     }
     builders_search::SidecarStepResult::Conflict(reason) => {
       state.close_db_discard()
+      if self.is_history_cancelled() { return Ok(false) }
       Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "jobs sidecar conflict: " + reason }))
     }
     builders_search::SidecarStepResult::Error(msg) => {
-      let err_verify_ms = total_verify_ms()
-      state.close_db_discard()
-      if is_busy_msg(msg) {
-        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
-      }
+      let err_verify_ms = total_verify_ms(); state.close_db_discard()
+      if self.is_history_cancelled() || is_sidecar_interrupt_msg(msg) { return Ok(false) }
+      if is_busy_msg(msg) { return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg })) }
       emit_jobs_sidecar_build_log(w_opt, log_fn, "error", msg, state.active_gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), err_verify_ms)
       if state.active_is_new || sidecar_corruption(msg) {
         return Ok(state.rebuild(dir, now, true))

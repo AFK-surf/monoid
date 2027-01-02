@@ -568,8 +568,8 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             0
           }
         }
-        // (Comma's look: a card answered here says it in its own foot)
-        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 && answered_by() != 4 }
+        // (Comma's look: a card here says it in its own foot)
+        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 }
         side.box(fn(s) {
           sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           s.box(fn(b) {
@@ -762,6 +762,7 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
                       fn() { decision_option_tuples(q_of().options.items) },
                       fn() { false },
                       is_multi,
+                      picked=fn() { [] },
                       pad_start=fn() { 18.0 },
                       loc="src/sfpages/message_decision_node.pion@stillfail",
                     )
@@ -801,6 +802,7 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
                           fn() { decision_option_tuples(list()) },
                           fn() { false },
                           is_multi,
+                          picked?=if is_multi { Some(fn() { [] }) } else { Option::None },
                           loc="src/sfpages/message_decision_node.pion@stillfail",
                         )
                         |> ignore
@@ -865,7 +867,8 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
 
 ///|
 /// Fallback card for an unknown non-system `card.type`: shows any header (`title`/`context`/`quote`)
-/// plus a clear prompt telling the viewer to reply by message or update the app.
+/// plus a clear prompt telling the viewer to reply by message or update the app. Comma's look: as wide as the
+/// other cards, an options card's foot in it (`ask_options_foot_node`), but in a picture of the chat.
 fn decision_unknown_card_node(
   v : view::View,
   src : sfbase::Source,
@@ -876,16 +879,17 @@ fn decision_unknown_card_node(
 ) -> Unit {
   let drop_name = match drop_name { Some(x) => x, None => Option::None }
   let comma = sf::comma_look_now()
+  let asks = here.picture is Option::None
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   v.box(fn(r) {
-    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(r, fn() { if asks { ask_card_wide(sf::ask_card_room_most) } else { sf::ask_card_room_most } }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let body = fn(k : view::View) {
       decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name, action_src?=action_src)
       k.box(fn(box) {
         box
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         .gap(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-        .padding(.Is((if comma { 16.0 } else { 18.0 }, 12.0, if comma { 16.0 } else { 18.0 }, 14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .padding(.Is(if comma { (16.0, 13.0, 16.0, 14.0) } else { (18.0, 12.0, 18.0, 14.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
         box.box(fn(title) {
           title
@@ -913,6 +917,7 @@ fn decision_unknown_card_node(
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
+      if comma && asks { ask_options_foot_node(k, src, here, m) }
     }
     if comma {
       sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
@@ -1911,6 +1916,42 @@ fn decision_question_context_and_quote_node(
 }
 
 ///|
+/// Strip a redundant leading question number matching `index` (e.g. `"4. "`, `"4、"`, `"4) "`, `"4）"`, `"4．"`)
+/// so prepending `"{index}. "` in non-Comma mode never produces `"4. 4. ..."`.
+/// For ASCII `.`, refuse to strip when the immediately following character is an ASCII digit, letter, or `.`
+/// so decimal/version prefixes like `"1.5x ..."`, `"2.0 ..."` or `"3.14 ..."` are preserved.
+fn question_heading_without_index(raw : String, index : Int) -> String {
+  let trimmed = utf16::trim(raw, chars=" \t")
+  let prefix = index.to_string()
+  if !trimmed.starts_with(prefix) {
+    return raw
+  }
+  let p_len = utf16::len(prefix)
+  let t_len = utf16::len(trimmed)
+  if p_len >= t_len {
+    return raw
+  }
+  let sep = utf16::code_unit_at(trimmed, p_len).to_int()
+  let is_sep = sep == 0x002E || sep == 0x3001 || sep == 0x0029 || sep == 0xFF09 || sep == 0xFF0E
+  if !is_sep {
+    return raw
+  }
+  if sep == 0x002E && p_len + 1 < t_len {
+    let next = utf16::code_unit_at(trimmed, p_len + 1).to_int()
+    let is_ascii_continuation =
+    (next >= 0x0030 && next <= 0x0039) ||
+    (next >= 0x0041 && next <= 0x005A) ||
+    (next >= 0x0061 && next <= 0x007A) ||
+    next == 0x002E
+    if is_ascii_continuation {
+      return raw
+    }
+  }
+  let rest = utf16::trim(utf16::slice(trimmed, p_len + 1, t_len), chars=" \t")
+  if rest == "" { raw } else { rest }
+}
+
+///|
 /// Question header line inside a multi-question card (active or history): exact native origin/main layout,
 /// showing optional combined muted caption hint (`可多选`, `可跳过`, `可多选，可跳过`) only when set.
 fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus::TypedDecisionQuestion, first : Bool, comma : Bool, pad_x_override? : () -> Double, qi_of? : () -> Int) -> Unit {
@@ -1935,9 +1976,11 @@ fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus
         if comma {
           [text::span(cur.question, color=t.p.text, weight=600)]
         } else {
+          let index = qi_read() + 1
+          let heading = question_heading_without_index(cur.question, index)
           [
-            text::span("\{qi_read() + 1}. ", color=t.p.muted, weight=600),
-            text::span(cur.question, color=t.p.text, weight=600),
+            text::span("\{index}. ", color=t.p.muted, weight=600),
+            text::span(heading, color=t.p.text, weight=600),
           ]
         }
       }), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -3502,21 +3545,48 @@ fn need_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
 }
 
 ///|
-/// That card in Comma's look: the bell, what is needed taking the line, 忽略 at its end.
+/// That card in Comma's look: the bell on the first line of what is needed, 忽略 at the end of that line where the card has
+/// the room for both on one; else what is needed across the card, on as many lines as it takes, and 忽略 under it at the
+/// end of a line of its own, as at the foot of every card that waits.
 fn need_said_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, words : () -> String, rest : () -> String, seq : () -> Double) -> Unit {
   let loc = "src/sfpages/message_decision_node.pion@stillfail"
   v.box(fn(card) {
-    card.row(.Is(true), loc=loc).width_share(.Is(1.0), loc=loc).max_width(.Is(Some(sfbase::ask_card_most)), loc=loc).padding(.Is((16.0, 11.0, 16.0, 11.0)), loc=loc).gap(.Is(12.0), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
+    card.row(.Is(true), loc=loc).width_share(.Is(1.0), loc=loc).max_width(.Is(Some(sfbase::ask_card_most)), loc=loc).padding(.Is((16.0, 11.0, 16.0, 11.0)), loc=loc).gap(.Is(12.0), loc=loc).wraps(.Is(Some(need_said_under)), loc=loc).lies_along(.Is(.End), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
     sf::ask_glass_surface_decorate(card) |> ignore
-    card.box(fn(m) {
-      m.width(.Is(Some(14.0)), loc=loc).height(.Is(Some(24.0)), loc=loc).margin(.Is((-1.4, 0.0, 0.0, 0.0)), loc=loc).shrink(.Is(0.0), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).lies_along(.Is(.Middle), loc=loc) |> ignore
-      lead_icon_node(m, "need", fn() { sf::theme().p.text }, centred=true)
-    }, loc=loc)
-    |> ignore
-    card.box(fn(w) {
-      w.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-      w.says(.By(fn() { Some(view::said(view::Role::Text, label=words())) }), loc=loc) |> ignore
-      sf::words_node(w, rest, fn() { standing_title_stopped }, loc=loc) |> ignore
+    let line = fn(b : view::View) { sf::node_line(b, ui::tree_theme().text_size(.Ui)) }
+    // (the bell's box, the first line's too where that is higher: the two on one middle)
+    let first = fn(b : view::View) { sf::dmax(24.0, line(b)) }
+    card.box(fn(said) {
+      said
+      .row(.Is(true), loc=loc)
+      .gap(.Is(12.0), loc=loc)
+      .lines_up(.Is(Some(.Start)), loc=loc)
+      .grow(.Is(1.0), loc=loc)
+      .shrink(.Is(1.0), loc=loc)
+      .min_width(.Is(Some(0.0)), loc=loc)
+      // (as wide as its words on one line: what the card has no room for beside 忽略 goes across it, as do words that are
+      // on lines of their own)
+      .basis(.By(fn() {
+        if rest().contains("\n") { return Some(sfbase::ask_card_most) }
+        let l = ui::style_words(need_said_words)
+        Some(14.0 - 1.4 + 12.0 + sf::node_words_w(rest(), ui::sp_at(said.words_scale(), l.size), weight=l.weight).ceil())
+      }), loc=loc)
+      |> ignore
+      said.box(fn(m) {
+        m.width(.Is(Some(14.0)), loc=loc).height(.By(fn() { Some(first(m)) }), loc=loc).margin(.Is((-1.4, 0.0, 0.0, 0.0)), loc=loc).shrink(.Is(0.0), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).lies_along(.Is(.Middle), loc=loc) |> ignore
+        lead_icon_node(m, "need", fn() { sf::theme().p.text }, centred=true)
+      }, loc=loc)
+      |> ignore
+      said.box(fn(w) {
+        w.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc).padding(.By(fn() {
+          let over = (first(w) - line(w)) / 2.0
+          (0.0, over, 0.0, over)
+        }), loc=loc)
+        |> ignore
+        w.says(.By(fn() { Some(view::said(view::Role::Text, label=words())) }), loc=loc) |> ignore
+        w.box(fn(k) { standing_prose(k, rest, fn() { need_said_words }) }, loc=loc) |> ignore
+      }, loc=loc)
+      |> ignore
     }, loc=loc)
     |> ignore
     ask_act_node(card, src, here, seq, fn() { true }, fn() { false }, fn() { sfbase::away_words })

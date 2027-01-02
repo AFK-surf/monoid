@@ -19,6 +19,23 @@ let CIS_WIDE : Array[(String, String)] = [
 let CIS_NOW : Array[String] = ["chat_at_work", "chat_group", "chat_listed_id", "chat_mine", "chat_project_folder"]
 let CIS_COUNTED : Array[String] = ["chat_at_work", "chat_group"]
 
+fn cis_ran_sql(s : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  let mut sp = 0
+  let mut rel = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q == "SAVEPOINT listed_snap" { sp += 1; continue }
+    if q == "RELEASE SAVEPOINT listed_snap" { rel += 1; continue }
+    out.push(q)
+  }
+  cis_must(sp == rel, "unpaired listed_snap savepoint: sp=" + sp.to_string() + " rel=" + rel.to_string())
+  if sp > 0 {
+    cis_must(s.ran[from] == "SAVEPOINT listed_snap" && s.ran[s.ran.length() - 1] == "RELEASE SAVEPOINT listed_snap", "listed_snap must bracket call")
+  }
+  out
+}
+
 fn cis_must(cond : Bool, what : String) -> Unit {
   if !cond { panic("chat index slim: " + what) }
 }
@@ -239,8 +256,9 @@ test "chats at work, a leader's children and the count stay on their index" {
     // Ready state: single atomic `UNION ALL` query using `chat_listed_id` + `chat_listed_session` (no probe/scan).
     let from_r = s.ran.length()
     cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches ready")
-    let q_r = s.ran[s.ran.length() - 1]
-    cis_must(s.ran.length() - from_r == 1 && q_r.contains("UNION ALL"), "ready single UNION ALL of " + n.to_string())
+    let qs_r = cis_ran_sql(s, from_r)
+    let q_r = qs_r[qs_r.length() - 1]
+    cis_must(qs_r.length() == 1 && q_r.contains("UNION ALL"), "ready single UNION ALL of " + n.to_string())
     let plan_r = cis_plan(db, q_r, [base_codec::json_str("{\"ws/a\":[\"c0\"]}")])
     cis_must(plan_r.contains("SEARCH c USING COVERING INDEX chat_listed_id (station=? AND id=?)") && (plan_r.contains("COVERING INDEX chat_listed_session (station=? AND session=?)") || plan_r.contains("USING INDEX chat_listed_session (station=? AND session=?)")) && !plan_r.contains("SCAN c"), plan_r)
 
@@ -248,8 +266,9 @@ test "chats at work, a leader's children and the count stay on their index" {
     db.verified_tables.remove("chat_listed_session")
     let from = s.ran.length()
     cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches deferred")
-    let q = s.ran[s.ran.length() - 1]
-    cis_must(s.ran.length() - from == (if n < 32 { 1 } else { 2 }), "deferred statements of " + n.to_string())
+    let qs = cis_ran_sql(s, from)
+    let q = qs[qs.length() - 1]
+    cis_must(qs.length() == (if n < 32 { 1 } else { 2 }), "deferred statements of " + n.to_string())
     let params = if n < 32 { [base_codec::json_str("{\"ws/a\":[\"c0\"]}")] } else { [base_codec::json_str("{\"ws/a\":[\"c0\"]}"), base_codec::json_str(CIS_STATIONS)] }
     let plan = cis_plan(db, q, params)
     if n < 32 {
@@ -264,18 +283,21 @@ test "chats at work, a leader's children and the count stay on their index" {
   for i in 0..<32 { mixed_names.push((if i % 2 == 0 { "ws/a" } else { "ws/b" }, if i % 4 == 0 { "s" + i.to_string() } else { "c" + i.to_string() })) }
   let from_m = s.ran.length()
   let got_m = match store::chat_listed_active_matches(db, mixed_names) { sql::SqlResult::Ok(a) => a; sql::SqlResult::Err(e) => panic(e.message) }
-  cis_must(got_m.length() == 32 && s.ran.length() - from_m == 1, "ready mixed single UNION ALL")
-  cis_must(s.ran[from_m].contains("INDEXED BY chat_listed_id") && s.ran[from_m].contains("UNION ALL") && s.ran[from_m].contains("INDEXED BY chat_listed_session"), "ready mixed UNION ALL arms")
+  let qs_m = cis_ran_sql(s, from_m)
+  cis_must(got_m.length() == 32 && qs_m.length() == 1, "ready mixed single UNION ALL")
+  cis_must(qs_m[0].contains("INDEXED BY chat_listed_id") && qs_m[0].contains("UNION ALL") && qs_m[0].contains("INDEXED BY chat_listed_session"), "ready mixed UNION ALL arms")
   s.dispose()
 }
 
 /// The statement the opened children of `names` were read by, and their answer as text.
 fn cis_children(core : ClientCore, s : sqlite_shell::SqliteShell, names : Array[(String, String)]) -> (String, String) {
+  let from = s.ran.length()
   let found = match store::chat_opened_summary_active(core.db, names) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(e) => panic("children: " + e.message)
   }
-  let q = s.ran[s.ran.length() - 1]
+  let qs = cis_ran_sql(s, from)
+  let q = qs[qs.length() - 1]
   let listed = match store::chat_listed_active_matches(core.db, names) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => panic("matches: " + e.message)
@@ -317,7 +339,9 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
   up.db.verified_tables.set("chat_summary_plain", true)
   // Fewer than 32 are read by name as ever.
   let few_from = s.ran.length()
-  cis_must(store::chat_listed_active_matches(up.db, [names[0], names[1]]) is sql::SqlResult::Ok(_) && !s.ran[few_from].contains("chat_listed WHERE") && !s.ran[few_from].contains("chat_listed_id"), "few by name")
+  cis_must(store::chat_listed_active_matches(up.db, [names[0], names[1]]) is sql::SqlResult::Ok(_), "few by name ok")
+  let few_qs = cis_ran_sql(s, few_from)
+  cis_must(few_qs.length() == 1 && !few_qs[0].contains("chat_listed WHERE") && !few_qs[0].contains("chat_listed_id"), "few by name")
   // The older one dropped by `chat_at_work`'s step first: uses `chat_listed_session` once ready, `chat_session` while deferred.
   up.db.verified_tables.set("chat_counts", true)
   cis_must(store::maint_chat_index(up.db, None, "chat_at_work") is store::MaintStepped::More(false) && cis_sql(up.db, "chat_listed") == "" && cis_sql(up.db, "chat_listed_id") == "", "neither left")

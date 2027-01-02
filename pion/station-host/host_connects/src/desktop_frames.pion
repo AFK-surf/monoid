@@ -64,6 +64,9 @@ pub struct DesktopFrames {
   lasting : Option[DesktopLasting]
   /// Keys a simulator write cut short pressed and could not let go (their lifts failed too), in the order pressed.
   unreleased : Array[Int]
+  /// A simulator view whose Helper says back fences (its info's `fence`), and how many were sent (simulator_fence.pion).
+  mut fence_ok : Bool
+  mut fences : Int
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -216,6 +219,7 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   }
   self.made.heard(doc,self.codec)
   if let Some(regions) = station_common::json_bool_field(doc,"regions") { self.viewport.regions = regions }
+  if let Some(fence) = station_common::json_bool_field(doc,"fence") { self.fence_ok = fence }
   if self.wire is Helper { self.viewport.update_windows(doc) }
   match self.wire {
     LinuxPortal if kind == "ready" && !self.started => {
@@ -530,7 +534,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None,unreleased:[]}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None,unreleased:[],fence_ok:false,fences:0}
 }
 
 /// The longest side of an agent's screenshot (`computer`), whichever screen it is of: a desktop's and a simulator's alike,
@@ -574,19 +578,20 @@ fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : Desk
   with_mac_helper_frames(w,stop,helper,options,codec,fields,Helper,use)
 }
 
-fn simulator_view_fields(options : DesktopVideoOptions, codec : String, token : String, udid : String) -> Array[(String,base_codec::Json)] {
+fn simulator_view_fields(options : DesktopVideoOptions, codec : String, token : String, udid : String, agent~ : Bool = false) -> Array[(String,base_codec::Json)] {
   let fields = options.fields(codec)
   fields.push(input_word("token",token))
   fields.push(input_word("op","simulator.view"))
   fields.push(input_word("udid",udid))
   fields.push(input_word("buttonEpoch",sim_button_epoch()))
+  if agent { fields.push(("fences",base_codec::json_bool(true))) }
   fields
 }
 
-fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String], agent~ : Bool = false) -> Result[T,String] {
   helper.ensure(w,stop)?
   let codec = options.choose(["h265","h264","jpeg"])?
-  let fields = simulator_view_fields(options,codec,helper.token()?,device.udid)
+  let fields = simulator_view_fields(options,codec,helper.token()?,device.udid,agent=agent)
   helper.asked_again(w,stop,0L,fn() -> Result[T,String] {
     let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
     with_mac_helper_frames(w,stop,helper,options,codec,fields,Simulator(input),use)
@@ -595,7 +600,7 @@ fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper 
 
 pub fn[T] with_simulator_pictures(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let helper = match helper { Some(helper) => helper; None => return Err("still.fail Helper is not installed on this Mac") }
-  with_simulator_frames(w,stop,helper,agent_picture_options(),device,use)
+  with_simulator_frames(w,stop,helper,agent_picture_options(),device,use,agent=true)
 }
 
 /// Shared socket-backed helper frame constructor (used by macOS Helper/Simulator and deterministic E2E tests).

@@ -84,7 +84,7 @@ let foot_fade_top : Double = 12.0
 /// row and their bar.
 fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], chats_view_of? : () -> Option[sfbase::ChatsView], restart_count_of? : () -> Int, trouble_of? : () -> Option[(String, String)]) -> Double {
   if sfbase::local_space_alone(src) { return sf::theme().chat_list.band_h + foot_sign_in_under }
-  let live = foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
+  let live = foot_remote_ok(workspace) && sfpages::remote_urgent_count(src) > 0
   let restart = match restart_count_of {
     Some(f) => f() > 0
     Option::None => foot_restart_of(src, workspace, chats_view_of?=chats_view_of) > 0
@@ -150,7 +150,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
     Option::None => fn() { foot_trouble_of(src, workspace) }
   }
   let jobs = fn() { foot_jobs_of(src, workspace) }
-  let live_shows = fn() { foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
+  let live_shows = fn() { foot_remote_ok(workspace) && sfpages::remote_urgent_count(src) > 0 }
   let restart_shows = fn() {
     match restart_count_of {
       Some(f) => f() > 0
@@ -163,7 +163,6 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
     foot.width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
     // (a sign-in waited for, an agent driving a screen (远程's tabs and windows that want the person), a line of its own
     // over the band, the lists left clear over it: lists_foot_h; the rest the rail's 远程's count says, quietly)
-    // (the new 远程's alone: 实验性功能's remoteWorkspace)
     foot.show(at_once=true, live_shows, fn(line) {
       sf::style_node(line, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + (if band_shows() || restart_shows() { 0.0 } else { side_foot_inset(at().bar) })))) }, loc="src/sfdesk/lists.pion@stillfail")
       line.fades(.Is((0.0, foot_fade_top, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore

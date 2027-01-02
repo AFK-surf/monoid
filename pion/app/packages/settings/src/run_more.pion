@@ -675,17 +675,24 @@ fn role_hint(role : String) -> String {
 /// Adding people by email (AddSheet): no invitation to accept, members at once when they have signed in to still.fail
 /// before, from their first sign-in otherwise (`workspace.addMembers`). Typed or pasted, or picked from the people of
 /// the Slack workspaces the online stations are in (`slack.people`); their role; what came of it said.
-pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], from? : sf::Anchor) -> Unit {
+pub fn open_add_people(core : Core, here : Here, view : Option[core_bus::TypedWorkspaceView], from? : sf::Anchor) -> Unit {
   let from = match from { Some(x) => x, None => .Unanchored }
 
   vault_serial.v += 1
   let key = "add-people/" + vault_serial.v.to_string()
   let inside : Array[String] = []
-  for m in items(view, "members") {
-    inside.push(utf16::to_lower(text(Some(m), "email")))
-  }
-  for a in items(view, "added") {
-    inside.push(utf16::to_lower(text(Some(a), "email")))
+  match view {
+    Some(w) => {
+      match w.members {
+        Some(rs) => { for m in rs.items { inside.push(utf16::to_lower(core_bus::bus_obj_str(m, "email"))) } }
+        None => ()
+      }
+      match w.added {
+        Some(rs) => { for a in rs.items { inside.push(utf16::to_lower(core_bus::bus_obj_str(a, "email"))) } }
+        None => ()
+      }
+    }
+    None => ()
   }
   let st : AddPeople = AddPeople::{
     key: key,
@@ -720,10 +727,10 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
 ///|
 /// The roles people may be added as: an org's workspace takes guests as members alone (the cloud's `orgAdmits`
 /// refuses any other role), others what the one adding may give.
-fn add_people_roles(view : Option[codec::Json]) -> Array[String] {
-  if field(view, "org") is Some(codec::Json::Object(_)) {
+fn add_people_roles(view : Option[core_bus::TypedWorkspaceView]) -> Array[String] {
+  if (match view { Some(w) => w.org is Some(core_bus::BusJson::Obj(_)), None => false }) {
     ["member"]
-  } else if text(view, "role") == "owner" {
+  } else if ws_role(view) == "owner" {
     ["member", "admin", "owner"]
   } else {
     ["member", "admin"]
@@ -738,7 +745,7 @@ fn add_people_roles(view : Option[codec::Json]) -> Array[String] {
 /// first is being made, and the last one made: its role, its invitation's id, its address, and its expiry in milliseconds.
 struct AddPeople {
   key : String
-  view : Option[codec::Json]
+  view : Option[core_bus::TypedWorkspaceView]
   inside : Array[String]
   roles : Array[String]
   typed : signals::Signal[String]
@@ -785,7 +792,16 @@ fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[
 /// Whether nobody but its person is in the workspace, nor was let into it: as it was when this opened, or as the cloud
 /// said since (`first`: another's invitation taken back meanwhile, say).
 fn add_people_first(st : AddPeople) -> Bool {
-  st.first.get() || items(st.view, "members").length() == 1 && items(st.view, "added").length() == 0 && items(st.view, "invitations").length() == 0
+  if st.first.get() { return true }
+  match st.view {
+    Some(w) => {
+      let m_n = match w.members { Some(rs) => rs.items.length(), None => 0 }
+      let a_n = match w.added { Some(rs) => rs.items.length(), None => 0 }
+      let i_n = match w.invitations { Some(rs) => rs.items.length(), None => 0 }
+      m_n == 1 && a_n == 0 && i_n == 0
+    }
+    None => false
+  }
 }
 
 ///|
@@ -1017,10 +1033,10 @@ fn add_people_named(key : String, list : Array[String], app? : String) -> String
 
 ///|
 /// What adding people says under what `typed` (AddPeopleSaid), the workspace's `view` saying who is in it already.
-fn add_people_said_of(typed : String, view : Option[codec::Json]) -> AddPeopleSaid {
+fn add_people_said_of(typed : String, view : Option[core_bus::TypedWorkspaceView]) -> AddPeopleSaid {
   let parts = typed_parts(typed)
-  let members = collections::arr_map(items(view, "members"), fn(m) { utf16::to_lower(text(Some(m), "email")) })
-  let added = collections::arr_map(items(view, "added"), fn(a) { utf16::to_lower(text(Some(a), "email")) })
+  let members = match view { Some(w) => match w.members { Some(rs) => collections::arr_map(rs.items.to_array(), fn(m) { utf16::to_lower(core_bus::bus_obj_str(m, "email")) }), None => [] }, None => [] }
+  let added = match view { Some(w) => match w.added { Some(rs) => collections::arr_map(rs.items.to_array(), fn(a) { utf16::to_lower(core_bus::bus_obj_str(a, "email")) }), None => [] }, None => [] }
   let are_members = collections::arr_filter(parts.emails, fn(e) { members.contains(e) })
   let are_added = collections::arr_filter(parts.emails, fn(e) { !members.contains(e) && added.contains(e) })
   AddPeopleSaid::{
@@ -1056,10 +1072,20 @@ fn add_people_role_group(pane : view::View, st : AddPeople) -> Unit {
 ///|
 /// Org workspace guest-only notice, rendered when the workspace belongs to an organization.
 fn add_people_org_note(sec : view::View, st : AddPeople) -> Unit {
-  if field(st.view, "org") is Some(codec::Json::Object(_)) {
+  let org_name = match st.view {
+    Some(w) => match w.org {
+      Some(o) => match o {
+        core_bus::BusJson::Obj(_) => Some(core_bus::bus_obj_str(o, "name"))
+        _ => None
+      }
+      _ => None
+    }
+    None => None
+  }
+  if org_name is Some(name) {
     sec.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { fill("android-settings.add.orgNote", [("org", text(field(st.view, "org"), "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      sf::words_node(n, fn() { fill("android-settings.add.orgNote", [("org", name)]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
   }
@@ -1177,7 +1203,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
           sf::panel_parts_apart_node(sec, ui::Space::S2.px())
           sec.box(fn(n) {
             sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-            sf::words_node(n, fn() { fill("android-settings.add.note", [("name", text(st.view, "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+            sf::words_node(n, fn() { fill("android-settings.add.note", [("name", match st.view { Some(w) => w.name, None => "" })]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
           |> ignore
           add_people_org_note(sec, st)
@@ -1369,7 +1395,7 @@ fn add_people_go(core : Core, here : Here, st : AddPeople, seen : codec::Json) -
 fn add_people_link_role(st : AddPeople) -> String {
   match st.role.get() {
     "member" => "member"
-    "admin" if text(st.view, "role") == "owner" => "admin"
+    "admin" if ws_role(st.view) == "owner" => "admin"
     _ => ""
   }
 }

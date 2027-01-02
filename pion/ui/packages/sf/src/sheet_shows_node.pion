@@ -241,7 +241,8 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
 ///|
 /// A menu's rows in `col` of its sheet (menu_rows'): each of `items()` by its place and its kind, a row pressed while
 /// its sheet is `open()` closing it (`close`) and then doing what it does (chosen in the sheet presented as `serial`:
-/// what it waits for may hold it open, choice_held); a heading a sheet's title, None a line between parts.
+/// what it waits for may hold it open, choice_held); a heading a sheet's title, on the line the rows under it begin on,
+/// None a line between parts.
 
 fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], close : () -> Unit, open : () -> Bool, serial~ : Int, loc~ : String = "") -> Unit {
   let take = fn(it : MenuItem) {
@@ -357,7 +358,7 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
         0 => cell.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         1 =>
         cell.box(fn(h) {
-          style_node(h, fn() { sheet_heading_across() }, loc="src/controls/sheet_shows_node.pion@ui")
+          style_node(h, fn() { sheet_title_row() }, loc="src/controls/sheet_shows_node.pion@ui")
           // (a part of it in the accent where it is marked so: title_accent.mbt, as a sheet's title)
           if title_marked(signals::untracked(fn() { item().label })) {
             h.box(fn(w) {
@@ -376,7 +377,7 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
         _ =>
         sheet_row_node(cell, fn() { item().label }, fn() { item().chosen == Some(true) }, fn() {
           take(signals::untracked(item))
-        }, icon=fn() { item().icon }, choice_mark=fn() { item().mark }, danger=fn() { item().danger }, disabled=fn() { menu_disabled(item()) }, further=fn() { item().further }, loc="src/controls/sheet_shows_node.pion@ui")
+        }, icon=fn() { item().icon }, choice_mark=fn() { item().mark }, danger=fn() { item().danger }, disabled=fn() { menu_disabled(item()) }, further=fn() { item().further }, keeps_end=fn() { item().keeps_end }, loc="src/controls/sheet_shows_node.pion@ui")
       }
     }, loc="src/controls/sheet_shows_node.pion@ui")
   }, loc="src/controls/sheet_shows_node.pion@ui")
@@ -542,11 +543,6 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 // moved to 00_init_order.pion: sheet_rule_across
 
 ///|
-/// A menu's heading across its column (sheet_title_row's, in the host's rows' room in: sheet_row_sides past it).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: sheet_heading_across
-
-///|
 /// A long pick's search on a sheet (sheet_search_at's: as far in as the host's rows, 10 under it).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sheet_search_in
@@ -554,14 +550,14 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 ///|
 /// A row of a sheet (sheet_row's) in `parent`: its `choice_mark()` while it has one, else its icon (`icon()`, muted, red
 /// where `danger()`) or its `mark`, before its words (each followed as it changes), its words (`label()`, one line, cut
-/// short where it has not the room), its `value` at its end, a check in the
+/// short where it has not the room, in its middle while `keeps_end()`), its `value` at its end, a check in the
 /// accent while `on()` (none where `boxed`: its `mark` is a box that says so), a chevron at its end while it asks more first (`further()`), its `note` under them (what leads it
 /// by its first line); red where `danger()`, faint and taking
 /// no press where `disabled()`; lit under the hand, rippling under a finger's press; pressed, `press`. Across its
 /// column, flush with the sheet's sides (panel_row_in_node): its ground takes its shape from the sheet's, square (the
 /// corner rule's "one across its container").
 
-fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, note_by? : () -> String, value? : String, value_by? : () -> String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
+fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, note_by? : () -> String, value? : String, value_by? : () -> String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, keeps_end? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
   let noted = note_by is Some(_) || note.unwrap_or("") != ""
   let note = match (note_by, note) { (Some(f), _) => f, (_, Some(v)) => fn() { v }, _ => fn() { "" } }
   let valued = value_by is Some(_) || value.unwrap_or("") != ""
@@ -570,6 +566,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
   let danger = match danger { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let further = match further { Some(v) => v, None => fn() { false } }
+  let keeps_end = match keeps_end { Some(v) => v, None => fn() { false } }
   let choice_mark = match choice_mark { Some(v) => v, None => fn() { Option::None } }
 
   let th = fn() { theme() }
@@ -630,6 +627,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
         words_node(w, label, fn() { th().items.name.then(sheet_row_words).then(ui::text_style(color=.Data(ink()))) }, loc="src/controls/sheet_shows_node.pion@ui")
         .shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui")
         .min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui")
+        .cut_middle(.By(keeps_end), loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
       }, loc="src/controls/sheet_shows_node.pion@ui")
       |> ignore

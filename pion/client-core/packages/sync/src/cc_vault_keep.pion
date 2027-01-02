@@ -649,27 +649,53 @@ fn ClientCore::vault_deny_k(self : ClientCore, ws : String, id : String, k : (Re
       return
     }
     let send = fn() -> Unit {
-      let rec = base_codec::json_obj([
-        ("v", base_codec::json_int(1)),
-        ("ws", base_codec::json_str(ws)),
-        ("request", base_codec::json_str(id)),
-        ("at", base_codec::json_int64(self.vault_now_s())),
-      ])
-      match self.vault_sign(rec, vault_core::tag_deny) {
-        Err(e) => k(Err(e))
-        Ok(deny) =>
-        self.vault_post_decision_k(ws, station, "/vault/denials", deny, id, ok, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-          match p {
-            Err(e) => k(Err(e))
-            Ok(_) => {
-              if ok() {
-                self.vault_settled(ws, id, vault_outcome_of("denied", None, None))
+      self.vault_droppass_decide_k(ws, id, DroppassDecisionKind::Deny, None, None, Bytes::new(0), fn(verdict : DroppassDecisionVerdict) -> Unit {
+        match verdict {
+          DroppassDecisionVerdict::AlreadyDecided(outcome) => {
+            if ok() {
+              self.vault_settled(ws, id, outcome)
+            }
+            k(Ok(base_codec::json_obj([("request", base_codec::json_str(id)), ("alreadyDecided", base_codec::json_bool(true)), ("outcome", outcome)])))
+          }
+          DroppassDecisionVerdict::ProceedWithPayload(b) => k(Err(self.reject_lease(ws, id, b)))
+          DroppassDecisionVerdict::Rejected(err) => k(Err(err))
+          DroppassDecisionVerdict::Proceed | DroppassDecisionVerdict::OfflineFallback => {
+            if !ok() {
+              self.vault_droppass_commit(ws, id, false)
+              k(Err(self.vault_stale()))
+              return
+            }
+            let rec = base_codec::json_obj([
+              ("v", base_codec::json_int(1)),
+              ("ws", base_codec::json_str(ws)),
+              ("request", base_codec::json_str(id)),
+              ("at", base_codec::json_int64(self.vault_now_s())),
+            ])
+            match self.vault_sign(rec, vault_core::tag_deny) {
+              Err(e) => {
+                self.vault_droppass_commit(ws, id, false)
+                k(Err(e))
               }
-              k(Ok(base_codec::json_obj([("request", base_codec::json_str(id))])))
+              Ok(deny) =>
+              self.vault_post_decision_k(ws, station, "/vault/denials", deny, id, ok, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+                match p {
+                  Err(e) => {
+                    self.vault_droppass_commit(ws, id, false)
+                    k(Err(e))
+                  }
+                  Ok(_) => {
+                    self.vault_droppass_commit(ws, id, true)
+                    if ok() {
+                      self.vault_settled(ws, id, vault_outcome_of("denied", None, None))
+                    }
+                    k(Ok(base_codec::json_obj([("request", base_codec::json_str(id))])))
+                  }
+                }
+              })
             }
           }
-        })
-      }
+        }
+      })
     }
     if !self.vault_safe(ws) && self.vault_able() && self.vault_ws_owned(ws) {
       self.lock_signer_made_k(fn(s : Result[String, protocol::CoreError]) -> Unit {

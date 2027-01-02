@@ -31,6 +31,7 @@ fn MarksMemo::marks_sum_viewer_key(self : MarksMemo) -> String {
 /// Drop all DB-derived projection state and queued writes after an outer `soon_tx` or inner savepoint rollback
 /// while keeping local overlays (`sent_in_*`, `ask_settled*`) and self-validating `said_after`.
 fn MarksMemo::sync_rollback_losses(self : MarksMemo, db : sql::Sql) -> Unit {
+  self.bind_db(db)
   let losses = db.soon_rollback_count()
   if self.db_losses != losses {
     if self.db_losses >= 0L {
@@ -41,9 +42,9 @@ fn MarksMemo::sync_rollback_losses(self : MarksMemo, db : sql::Sql) -> Unit {
     self.db_losses = losses
   }
   if db.in_savepoint() {
-    let target_db = db.id
+    let bound = self.bind_seq
     db.on_savepoint_rollback(fn() -> Unit {
-      if self.db_id == target_db {
+      if self.bind_seq == bound {
         self.marks_pending.clear()
         self.kept_pending.clear()
         self.clear_projection()
@@ -103,8 +104,6 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
     }
     return sql::SqlResult::Ok(st)
   }
-  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
-  let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
   let select = if prior.is_none() {
     match self.cold_rows(db, station, false) {
       Some(rows) => sql::SqlResult::Ok(rows)
@@ -115,11 +114,7 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
       })
     }
   } else {
-    let ids : Array[base_codec::Json] = []
-    for key in dirty { ids.push(base_codec::json_str(key)) }
-    store::rows_typed(db, fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
-      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)],
-      fn(r : sql::SqlRow) -> ColdMarkRow { warm_mark_row(station, r) })
+    read_dirty_mark_rows(db, station, dirty)
   }
   let held = match select {
     sql::SqlResult::Ok(rows) => rows

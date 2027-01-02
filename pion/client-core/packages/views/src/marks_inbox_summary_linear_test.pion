@@ -271,9 +271,9 @@ fn misl_row(
 
 fn misl_unsent_station() -> MarksUnsentStation {
   MarksUnsentStation::{
-    outbox_gen: 0L,
+    outbox_guard: store::DbGuard::new(["outbox"], require_trusted=false),
     changing_rev: 0,
-    chat_gen: 0L,
+    chat_guard: store::DbGuard::new(["chat"], require_trusted=false),
     dirty_ids: Map::new(),
     dirty_summary_threads: Map::new(),
     raw_by_thread: Map::new(),

@@ -2,6 +2,9 @@
 // opaque routes, salted-by-workspace digests, phase codes and clocks. Never store a notice.
 import type { DirectoryDb } from "./directory/db";
 
+/** What these read and write of the Directory's db. */
+type ActivityDb = Pick<DirectoryDb, "rows" | "run" | "memberships" | "lowerEmails">;
+
 const phases = ["approval", "reply", "attention", "running", "failed", "done", "unavailable"] as const;
 type Phase = typeof phases[number];
 interface LiveRow {
@@ -104,7 +107,7 @@ interface Snapshot extends LiveRegistration {
   highWater: number;
 }
 
-function write(db: DirectoryDb, sub: string, sid: string, state: Snapshot): void {
+function write(db: ActivityDb, sub: string, sid: string, state: Snapshot): void {
   // An empty selection is a tombstone without a credential. Late registrations cannot reopen it.
   const token = state.rows.length ? state.token : null;
   db.run(`INSERT OR REPLACE INTO activity_push (sub, sid, workspace, expires, token, snapshot)
@@ -112,14 +115,14 @@ function write(db: DirectoryDb, sub: string, sid: string, state: Snapshot): void
           JSON.stringify({ ...state, token: token ?? "" }));
 }
 
-export function dropActivity(db: DirectoryDb, token: string): void {
+export function dropActivity(db: ActivityDb, token: string): void {
   const [saved] = db.rows("SELECT snapshot, sub, sid FROM activity_push WHERE token = ?", token);
   if (!saved) return;
   const state: Snapshot = JSON.parse(saved.snapshot as string);
   write(db, saved.sub as string, saved.sid as string, { ...state, rows: [] });
 }
 
-export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: LiveRegistration): boolean {
+export function saveActivity(db: ActivityDb, sub: string, sid: string, reg: LiveRegistration): boolean {
   const [saved] = db.rows("SELECT snapshot FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
   const old: Snapshot | undefined = saved && JSON.parse(saved.snapshot as string);
   if (old && (old.revision >= reg.revision || (old.group === reg.group && !old.rows.length))) return true;
@@ -169,7 +172,7 @@ function aggregate(row: Selection, change: LiveChange): Phase {
 
 // Apply one signed batch synchronously in the directory object. Concurrent Stations therefore
 // can't lose each other's rows. One snapshot per changed device, with a strictly newer APNs clock.
-export function activityPushes(db: DirectoryDb, station: string, workspace: string, changes: LiveChange[], now: number): LivePush[] {
+export function activityPushes(db: ActivityDb, station: string, workspace: string, changes: LiveChange[], now: number): LivePush[] {
   if (!changes.length || !db.memberships(station).includes(workspace)) return [];
   if (!db.rows("SELECT 1 FROM activity_push WHERE workspace = ? AND expires > ? AND token IS NOT NULL LIMIT 1", workspace, now).length) return [];
   db.lowerEmails();

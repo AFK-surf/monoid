@@ -165,10 +165,11 @@ fn ClientCore::summary_moves_same(self : ClientCore, h : OpenedSummaryHeld) -> B
   let gen = self.station_searches.moved_table_gen.gen
   if h.moved_gen == gen { return true }
   let failed = [false]
-  let moved_sql = [0, 0]
-  let moved = self.moved_stations_cached(h.origins, failed=Some(failed), sql_stats=Some(moved_sql))
+  let moved_sql = [0, 0, 0]
+  let moved = self.moved_stations_cached(h.origins, failed=Some(failed), sql_stats=Some(moved_sql), lazy=true)
   self.spent_add("chat.opened_sql.moved_snap", moved_sql[0].to_int64())
   self.spent_add("chat.opened_sql.moved_over", moved_sql[1].to_int64())
+  self.spent_add("chat.opened_sql.moved_lazy", moved_sql[2].to_int64())
   if failed[0] { return false }
   for i in 0..<h.origins.length() {
     let (named, req) = h.origins[i]
@@ -307,31 +308,61 @@ fn ClientCore::chat_opened_summary(
   let origins = h.origins
   let led : Array[base_codec::Json] = []
   let mut valid = 0
+  let mut scope_prefix = ""
+  let mut last_raw_st = ""
+  let mut last_named = station
   for o in raw {
     let sig = opened_raw_sig_fast(o)
     let req = match sig.1 { Some(s) => s; None => continue }
     valid += 1
     if !sig.3 { continue }
-    let named = if sig.0 == "" { station } else { choose_scope_of(station) + "/" + sig.0 }
+    let named = if sig.0 == "" {
+      station
+    } else if sig.0 == last_raw_st {
+      last_named
+    } else {
+      if scope_prefix == "" { scope_prefix = choose_scope_of(station) + "/" }
+      last_raw_st = sig.0
+      last_named = scope_prefix + sig.0
+      last_named
+    }
     origins.push((named, req))
     led.push(o)
   }
   if led.length() == 0 { return (valid, 0, "") }
-  let moved_sql = [0, 0]
-  let moved = self.moved_stations_cached(origins, Some(failed), sql_stats=Some(moved_sql))
+  let moved_sql = [0, 0, 0]
+  let moved = self.moved_stations_cached(origins, Some(failed), sql_stats=Some(moved_sql), lazy=true)
   self.spent_add("chat.opened_sql.moved_snap", moved_sql[0].to_int64())
   self.spent_add("chat.opened_sql.moved_over", moved_sql[1].to_int64())
+  self.spent_add("chat.opened_sql.moved_lazy", moved_sql[2].to_int64())
+  let no_moves = moved.length() == 0
   let pairs : Array[(String, String)] = []
   let source : Map[String, base_codec::Json] = Map::new()
+  let mut has_last_at = false
+  let mut last_at = ""
+  let mut last_at_sep = ""
+  let mut last_at_auth = false
   for i in 0..<origins.length() {
     let (named, req) = origins[i]
-    let at = moved.get(named + "\u{1}" + req).unwrap_or(named)
-    let tk = at + "\u{1}" + req
+    let at = if no_moves { named } else { moved.get(named + "\u{1}" + req).unwrap_or(named) }
+    if !has_last_at || at != last_at {
+      has_last_at = true
+      last_at = at
+      last_at_sep = at + "\u{1}"
+      stations.set(last_at_sep, true)
+      last_at_auth = match auth.get(at) {
+        Some(v) => v
+        None => {
+          let v = self.can_read_station(at)
+          auth.set(at, v)
+          v
+        }
+      }
+    }
+    let tk = last_at_sep + req
     h.ats.push(at)
-    stations.set(at + "\u{1}", true)
     deps.set(tk, true)
-    if !auth.contains(at) { auth.set(at, self.can_read_station(at)) }
-    if auth.get(at) is Some(true) {
+    if last_at_auth {
       h.req_pairs.set(tk, (at, req))
       pairs.push((at, req))
       source.set(tk, led[i])
@@ -346,24 +377,50 @@ fn ClientCore::chat_opened_summary(
   self.record_summary_query_stats(q_stats)
   match active_res {
     sql::SqlResult::Ok(found) => {
-      self.record_opened_summary_stats(ask, found)
+      let mut stat_plain = 0L
+      let mut stat_nonplain = 0L
+      let mut stat_alias_miss = 0L
+      let mut has_key_st = false
+      let mut key_st = ""
+      let mut key_st_sep = ""
+      let mut key_st_prefix = ""
       let fallback : Array[(String, String, String, String, base_codec::Json)] = []
       for pair in ask {
         let (at, req) = pair
-        let tk = at + "\u{1}" + req
-        let hit = match found.get(store::listed_target_key(at, req)) { Some(h) => h; None => continue }
-        if hit.id != "" { h.alias(tk, at + "\u{1}" + hit.id) }
+        if !has_key_st || at != key_st {
+          has_key_st = true
+          key_st = at
+          key_st_sep = at + "\u{1}"
+          key_st_prefix = at.length().to_string() + ":" + at + ":"
+        }
+        let hit = match found.get(key_st_prefix + req) {
+          Some(h) => h
+          None => {
+            stat_alias_miss += 1L
+            continue
+          }
+        }
+        if hit.id != req { stat_alias_miss += 1L }
+        let tk = key_st_sep + req
+        if hit.id != "" { h.alias(tk, key_st_sep + hit.id) }
         match hit.record {
-          None => ()
-          Some(doc) => match self.opened_kept.parsed(tk, doc) {
-            Some(row) => match present::opened_row_summary_tone(row) {
-              Some(t) => if t != "" { h.active_tones.set(tk, t) }
-              None => fallback.push((at, req, tk, hit.id, row))
+          None => stat_plain += 1L
+          Some(doc) => {
+            stat_nonplain += 1L
+            match self.opened_kept.parsed(tk, doc) {
+              Some(row) => match present::opened_row_summary_tone(row) {
+                Some(t) => if t != "" { h.active_tones.set(tk, t) }
+                None => fallback.push((at, req, tk, hit.id, row))
+              }
+              None => ()
             }
-            None => ()
           }
         }
       }
+      self.spent_add("chat.opened_stats.ask", ask.length().to_int64())
+      self.spent_add("chat.opened_stats.plain", stat_plain)
+      self.spent_add("chat.opened_stats.nonplain", stat_nonplain)
+      self.spent_add("chat.opened_stats.alias_miss", stat_alias_miss)
       if fallback.length() > 0 {
         // Cold boundary: re-check misses against the legacy `summary_plain` predicate in one PK batch so
         // `led=0`/NULL rows (including empty-string primary keys matched by session) stay plain without hot-path SQL.

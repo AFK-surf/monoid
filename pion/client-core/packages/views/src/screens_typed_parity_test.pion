@@ -1,0 +1,65 @@
+import "base_codec"
+import "core_bus"
+
+fn stp_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+fn stp_env() -> ScreensEnv {
+  ScreensEnv::{
+    control: true,
+    device: "dev-1",
+    my_names: ["Lin"],
+    now_ms: 1700000000000L,
+    utc_offset_min: 0,
+    lang: "en",
+    link_of: fn(id : String) -> String { "stillfail://s/" + id },
+    chat_of: fn(_ : String) -> Option[(String, String, String)] { None },
+  }
+}
+
+test "project_screens_typed: strips help from access and rejects u32 overflow and panels:[null]" {
+  let env = stp_env()
+  let desk = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"access\":{\"capture\":false,\"help\":\"linux-desktop\"}}")
+  let held = ScreensHeld::{ screens: [desk], outdated: false, browser: true, phones: [] }
+  guard project_screens_typed(env, Some(held), true, true, false) is Some(sv) else {
+    panic("expected Some(TypedScreensView)")
+  }
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::Screens(sv))
+  if wire.contains("\"help\"") {
+    panic("access leaked help field: " + wire)
+  }
+  if !wire.contains("\"capture\":false,\"control\":true") {
+    panic("access missing expected capture/control: " + wire)
+  }
+
+  // width=4294967296 (> u32) must return None.
+  let bad_w = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"width\":4294967296,\"height\":720}")
+  if project_screens_typed(env, Some(ScreensHeld::{ screens: [bad_w], outdated: false, browser: true, phones: [] }), true, true, false).is_some() {
+    panic("accepted width=4294967296")
+  }
+
+  // panels:[null] must return None instead of fabricating a zero-size panel.
+  let bad_panel = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"panels\":[null]}")
+  if project_screens_typed(env, Some(ScreensHeld::{ screens: [bad_panel], outdated: false, browser: true, phones: [] }), true, true, false).is_some() {
+    panic("accepted panels:[null]")
+  }
+
+  // Outer non-array panels:null / chrome:null must behave like empty lists (matching legacy projection), not drop screens.
+  let null_outer = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"panels\":null,\"chrome\":null}")
+  guard project_screens_typed(env, Some(ScreensHeld::{ screens: [null_outer], outdated: false, browser: true, phones: [] }), true, true, false) is Some(nv) else {
+    panic("panels:null/chrome:null dropped valid screen")
+  }
+  if nv.screens.items.length() != 1 || nv.screens.items[0].panels.items.length() != 0 || nv.screens.items[0].chrome.items.length() != 0 {
+    panic("panels:null/chrome:null did not project as empty arrays")
+  }
+
+  // Non-bool chrome.buttons[].front must be rejected (matching legacy shape check).
+  let bad_front = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"chrome\":[{\"key\":\"c\",\"width\":10,\"height\":10,\"frame\":{\"width\":10,\"height\":10},\"screen\":{\"x\":0,\"y\":0,\"width\":10,\"height\":10},\"buttons\":[{\"name\":\"b\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"dx\":0,\"dy\":0,\"front\":\"bad\"}]}]}")
+  if project_screens_typed(env, Some(ScreensHeld::{ screens: [bad_front], outdated: false, browser: true, phones: [] }), true, true, false).is_some() {
+    panic("accepted non-bool chrome button front")
+  }
+}

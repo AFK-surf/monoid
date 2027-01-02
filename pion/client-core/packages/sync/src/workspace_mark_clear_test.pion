@@ -57,8 +57,8 @@ fn wmc_listed_ws(core : ClientCore, ws : String) -> core_bus::TypedWorkspaceSumm
 
 fn wmc_detail_ws(core : ClientCore, ws : String) -> base_codec::Json {
   match core.evaluate_workspace_topic(901L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(ws))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("workspace topic did not return Value")
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Workspace(wv))) => protocol::view_as_json(core_bus::TypedView::Workspace(wv))
+    _ => panic("workspace topic did not return TypedView::Workspace")
   }
 }
 

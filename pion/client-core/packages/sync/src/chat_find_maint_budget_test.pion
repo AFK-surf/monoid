@@ -116,6 +116,38 @@ fn cb_cost(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, c
   cost
 }
 
+/// `count` chats already indexed and then marked dirty by `last_active` alone (so `same_grams` holds and multi-row
+/// batches test `MaintSize` halving and mid-batch rollback without hitting the gram chunk cap).
+fn cb_fill_activity(core : ClientCore, count : Int) -> Unit {
+  cb_fill(core, count)
+  while core.chat_find_turn() {}
+  match core.db.run("UPDATE chat SET last_active = last_active + 1000") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: bump last_active: " + e.message)
+  }
+}
+
+/// The steps SQLite took inside the write transaction to make `n` of `count` activity-only rows with no budget.
+fn cb_cost_activity(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, count : Int, n : Int) -> Int64 {
+  let twin = cb_core(rt, s, name)
+  cb_fill_activity(twin, count)
+  let from = s.ran.length()
+  match twin.chat_find_maint_step(None, n) {
+    store::MaintStepped::More(_) => ()
+    _ => panic("chat_find_maint_budget_test: unbudgeted step")
+  }
+  let mut tx_from = from
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with("UPDATE chat_find SET key") {
+      tx_from = i
+      break
+    }
+  }
+  let cost = cb_steps(s, tx_from)
+  twin.stop()
+  cost
+}
+
 fn cb_budget(steps : Int64) -> sql::Budget {
   // (the web's step budget, its time aside: a test's clock is not SQLite's)
   sql::budget(steps=Some(steps), give_way=false)
@@ -125,13 +157,13 @@ test "chat.find's step out of its budget is halved below eight rows, to what fit
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let count = 96
-  let c2 = cb_cost(rt, s, "acct-cb-two", count, 2)
-  let c4 = cb_cost(rt, s, "acct-cb-four", count, 4)
+  let c2 = cb_cost_activity(rt, s, "acct-cb-two", count, 2)
+  let c4 = cb_cost_activity(rt, s, "acct-cb-four", count, 4)
   cb_must(c2 > 0L && c4 > c2 + c2 / 2L, "a row costs most of a step: " + c2.to_string() + " / " + c4.to_string())
   // (two rows fit, four and more do not)
   let budget = cb_budget(c2 + c2 / 4L)
   let core = cb_core(rt, s, "acct-cb-steps")
-  cb_fill(core, count)
+  cb_fill_activity(core, count)
   let spec = match store::maint_spec_of("chat.find") {
     Some(sp) => sp
     None => panic("chat_find_maint_budget_test: no chat.find")
@@ -173,7 +205,7 @@ test "chat.find's step out of its budget is halved below eight rows, to what fit
   cb_must(cb_count(core.db, "SELECT count(*) FROM chat_find") == count, "a row a chat")
   // (the same grams as made with no budget)
   let whole = cb_core(rt, s, "acct-cb-whole")
-  cb_fill(whole, count)
+  cb_fill_activity(whole, count)
   let mut turns = 0
   while whole.chat_find_turn() {
     turns += 1
@@ -193,7 +225,7 @@ test "chat.find's step out of its budget partway stops at that row, rolled back 
   let n = 8
   // (where a whole step of eight rows begins its second row, and what that row costs, without a budget)
   let twin = cb_core(rt, s, "acct-cb-twin")
-  cb_fill(twin, count)
+  cb_fill_activity(twin, count)
   let from = s.ran.length()
   match twin.chat_find_maint_step(None, n) {
     store::MaintStepped::More(_) => ()
@@ -206,7 +238,7 @@ test "chat.find's step out of its budget partway stops at that row, rolled back 
     }
   }
   cb_must(rows.length() == n, "a row at a time: " + rows.length().to_string())
-  let before_second = cb_steps(s, from) - cb_steps(s, rows[1])
+  let before_second = cb_steps(s, rows[0]) - cb_steps(s, rows[1])
   let second = cb_steps(s, rows[1]) - cb_steps(s, rows[2])
   cb_must(second > before_second / 4L, "a row costs most of what comes before the next: " + before_second.to_string() + " / " + second.to_string())
   twin.stop()
@@ -216,7 +248,7 @@ test "chat.find's step out of its budget partway stops at that row, rolled back 
   let mut k = 4
   while k <= 16 && second_out.is_none() {
     let core = cb_core(rt, s, "acct-cb-out-" + k.to_string())
-    cb_fill(core, count)
+    cb_fill_activity(core, count)
     let grams = cb_count(core.db, "SELECT count(*) FROM chat_find_gram")
     let gen = core.station_searches.find_gen
     let logged = core.station_searches.find_log.length()

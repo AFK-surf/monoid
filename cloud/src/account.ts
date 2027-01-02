@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { ScopedFrame } from "./directory/types";
-import type { Env } from "./env";
+import type { DirectoryCalls, EnvBase } from "./env";
 import { normalizeClassicPrefs } from "./classic";
 import { isExperimentalKey, MAX_EXPERIMENTAL_KEYS, normalizeExperimentalPrefs } from "./experimental";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
@@ -43,6 +43,8 @@ type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };
 /** Why a session ended, kept a while (the last 32) for the span of a refresh that finds it gone. */
 type Ended = { id: string; at: number; why: "reused" | "logout" | "logout_all" | "removed" | "blocked" };
+/** Every `Ended["why"]` this cloud writes (`refreshGone` passes over a kept ending saying anything else). */
+const ENDED_WHYS: ReadonlySet<unknown> = new Set<Ended["why"]>(["reused", "logout", "logout_all", "removed", "blocked"]);
 const ENDED_KEPT = 32;
 /** How long an account holding an events socket is taken as seen (`events`): another socket opening meanwhile tells the Directory nothing. */
 const SEEN_WINDOW_SEC = 3600;
@@ -87,7 +89,27 @@ const PRESENCE_KEEP_MS = 90_000;
 /** How often one account's apps may say where they are in a minute, apart from its account system's quota. */
 const PRESENCE_PER_MINUTE = 120;
 
-export class Account extends DurableObject<Env> {
+/** What an account's object needs of the Env: its Directory's calls it makes alone. */
+export type AccountEnv = EnvBase & { DIRECTORY: DirectoryCalls<"closed" | "identityProfile" | "isBeta" | "revokeSessions" | "seen" | "upsertUser" | "userInstanceId"> };
+
+/** Why a refresh found no live session: no account, blocked, how its session ended (and how long ago), or expired, idle or pruned. */
+export type RefreshGone = { why: Ended["why"] | "no_account" | "expired" | "idle" | "unknown"; endedAgo?: number };
+
+/**
+ * What became of a refresh (`onRefreshOutcome`): whose session, the generation it presented (-1 none), what it came to,
+ * and by that: why no session was found, the generation now, how long ago it last rotated.
+ */
+export type RefreshOutcome = {
+  account: string;
+  session: string;
+  presentedGeneration: number;
+  outcome: "no_session" | "limited" | "retry_unreadable" | "retried" | "retried_late" | "reused" | "rotated";
+  gone?: RefreshGone;
+  generation?: number;
+  rotatedAgo?: number;
+};
+
+export class Account extends DurableObject<AccountEnv> {
   /**
    * Which of its sign-ins' apps are in front now, by session, kept in memory alone: never stored (nothing waits behind
    * the storage's gate for it) and never the Directory's. An object evicted forgets it, and pushes go as if none were.
@@ -114,7 +136,7 @@ export class Account extends DurableObject<Env> {
    */
   #quotas = new Map<Quota, { minute: number; requests: number; seen: Set<string>; prevSeen: Set<string> }>();
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: AccountEnv) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     if (sockets.where(env) === "primary") this.handBack();
@@ -766,13 +788,18 @@ export class Account extends DurableObject<Env> {
     const claims = await verifyToken(this.env, token, "refresh");
     if (!claims || !validId(requestId)) return denied();
     const hash = await digest(token);
-    const outcome = (response: Response) => response;
+    const who = { account: claims.sub, session: claims.sid, presentedGeneration: claims.gen ?? -1 };
+    // (made only for a subclass that is told: the default answers as it is, with nothing more read)
+    const told = this.onRefreshOutcome !== Account.prototype.onRefreshOutcome;
+    const outcome = (response: Response, what: RefreshOutcome["outcome"], more: () => Partial<RefreshOutcome> = () => ({})) => (told ? this.onRefreshOutcome(response, { ...who, outcome: what, ...more() }) : response);
     return this.ctx.blockConcurrencyWhile(async () => {
       const data = this.data();
       const session = this.session(data, claims);
-      if (!session || !data) return outcome(denied());
-      if (!this.charge()) return outcome(limited(minuteLeft()));
+      if (!session || !data) return outcome(denied(), "no_session", () => ({ gone: this.refreshGone(data, claims) }));
+      if (!this.charge()) return outcome(limited(minuteLeft()), "limited");
       const now = nowSeconds();
+      const rotatedAt = session.rotated;
+      const rotated = () => (rotatedAt === undefined ? {} : { rotatedAgo: now - rotatedAt });
       // The credential that just rotated, while what it rotated to has not been used (that would have rotated again and
       // replaced this retry): an interrupted rotation, or another client of the same device (a second tab's core, say)
       // racing this one. Both get the same new credentials; not reuse. Later than the retry window too: a phone that
@@ -783,17 +810,17 @@ export class Account extends DurableObject<Env> {
         try {
           answer = await unseal(this.env, session.retry.response);
         } catch {
-          return outcome(reply({ error: "retry_unreadable" }, 503));
+          return outcome(reply({ error: "retry_unreadable" }, 503), "retry_unreadable", rotated);
         }
-        if (session.retry.until > now) return outcome(reply(answer));
-        return outcome(reply({ ...answer, ...(await this.access(data, session)) }));
+        if (session.retry.until > now) return outcome(reply(answer), "retried", rotated);
+        return outcome(reply({ ...answer, ...(await this.access(data, session)) }), "retried_late", rotated);
       }
       if (session.refreshHash !== hash || session.generation !== claims.gen) {
         // A validly signed older refresh credential outside the exact retry is
         // evidence of reuse. Revoke the family, including its access credentials.
         await this.revoke(data, session.id, "reused");
         await this.schedule();
-        return outcome(reply({ error: "refresh_reused" }, 401));
+        return outcome(reply({ error: "refresh_reused" }, 401), "reused", () => ({ generation: session.generation, ...rotated() }));
       }
       session.generation++;
       session.rotated = now;
@@ -811,8 +838,28 @@ export class Account extends DurableObject<Env> {
       session.refreshHash = await digest(tokens.refresh_token);
       this.save(data);
       await this.schedule();
-      return outcome(reply(tokens));
+      return outcome(reply(tokens), "rotated", () => ({ generation: session.generation, ...rotated() }));
     });
+  }
+
+  /** What became of a refresh, with its answer: that answer, as it is here; a subclass may note it or answer otherwise. */
+  protected onRefreshOutcome(response: Response, _outcome: RefreshOutcome): Response {
+    return response;
+  }
+
+  /** Why a refresh found no live session. */
+  private refreshGone(data: AccountData | undefined, claims: Claims): RefreshGone {
+    if (!data) return { why: "no_account" };
+    if (data.blocked) return { why: "blocked" };
+    const now = nowSeconds();
+    // (kept endings read with care: a store moved in from elsewhere may hold anything there)
+    const endings = Array.isArray(data.ended) ? data.ended.filter((e): e is Ended => typeof e === "object" && e !== null && typeof e.id === "string" && typeof e.at === "number" && ENDED_WHYS.has(e.why)) : [];
+    const ended = endings.reverse().find((e) => e.id === claims.sid);
+    if (ended) return { why: ended.why, endedAgo: now - ended.at };
+    const session = data.sessions.find((s) => s.id === claims.sid);
+    if (session) return { why: session.expires <= now ? "expired" : "idle" };
+    // Pruned once it expired or idled out, or ended before endings were kept.
+    return { why: "unknown" };
   }
 
   /** Ends one session, or all of them; the stations of the account's workspaces stop taking their credentials too. */
@@ -951,7 +998,7 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has
-   * a budget of its own (telemetry, tracing.ts's by sender), so that it uses up none of the account system's. */
+   * a budget of its own, so that it uses up none of the account system's. */
   signedIn(claims: Pick<Claims, "sub" | "sid">): boolean {
     return this.session(this.data(), claims) !== undefined;
   }

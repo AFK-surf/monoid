@@ -15,7 +15,7 @@ pub let scorer_names : ImmArray[String] = [
   "account_locality", "quota_urgency_pace", "least_turns_per_core", "least_load5m_per_core", "least_mem_pressure",
   "prefer_hot_over_sleeping", "prefer_prepaid_over_metered", "api_key_priority", "spread_by_swarm_group_station",
   "spread_by_swarm_group_account", "cache_affinity", "sticky_station", "least_cpu_slot_ratio", "legacy_not_full",
-  "legacy_busy_weight", "free_mem_ratio", "avoid_recent_station", "station_order",
+  "legacy_busy_weight", "free_mem_ratio", "avoid_recent_station", "station_order", "affinity_hrw",
 ]
 
 pub let spillover_reasons : ImmArray[String] = ["any", "offline", "capacity", "circuit_open", "no_candidate"]

@@ -151,7 +151,7 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
     let attr : Option[TraceAttr] = match (key, kv.1) {
       (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && [
         "stillfail.total_ms", "stillfail.dispatch_ms", "stillfail.disk_poll_ms", "stillfail.sync_ticks_ms",
-        "stillfail.mesh_tick_ms", "stillfail.tick_ms", "stillfail.front_drain_ms", "stillfail.front_drain_count",
+        "stillfail.mesh_tick_ms", "stillfail.mesh_top_ms", "stillfail.tick_ms", "stillfail.front_drain_ms", "stillfail.front_drain_count",
         "stillfail.front_drain_max_ms", "stillfail.hub_tick_ms", "stillfail.hub_tick_max_ms",
         "stillfail.publish_ms", "stillfail.maintenance_ms", "stillfail.burst_ms", "stillfail.burst_count",
         "stillfail.burst_max_ms", "stillfail.uptime_ms", "stillfail.suppressed",
@@ -173,6 +173,9 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
         "none", "sync_marks", "sync_records", "peer_tick", "sched_tick", "connector_asks",
         "connector_streams", "answers_tick", "expire_members", "sync_carried", "on_change",
         "machine_tick", "describe", "key_load", "ws_open", "rescue_tick",
+      ].contains(v) => Some(StrAttr(v))
+      ("stillfail.mesh_top", Str(v)) if [
+        "none", "builds", "bind_relays", "bind_issue", "members_tick", "relay_ticks", "other",
       ].contains(v) => Some(StrAttr(v))
       ("stillfail.burst_top", Str(v)) if [
         "none", "Completion",
@@ -236,10 +239,14 @@ fn handover_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)]
         "stillfail.actors_ms", "stillfail.setup_ms", "stillfail.sessions_ready_ms",
         "stillfail.prewarm_ms", "stillfail.presence_init_ms", "stillfail.cloud_store_ms",
         "stillfail.hub_init_ms", "stillfail.ways_ms", "stillfail.hub_change_ms",
-        "stillfail.inbox_db_ms", "stillfail.actor_serving_ms",
-        "stillfail.start_pre_ms", "stillfail.start_open_ms", "stillfail.start_recover_ms",
+        "stillfail.inbox_db_ms", "stillfail.hub_preload_ms", "stillfail.actor_serving_ms",
+        "stillfail.start_pre_ms", "stillfail.pre_attach_ms",
+        "stillfail.pre_notices_ms", "stillfail.pre_jobs_ms", "stillfail.pre_remoting_ms", "stillfail.pre_schemas_ms",
+        "stillfail.start_open_ms", "stillfail.start_recover_ms",
         "stillfail.start_runners_ms", "stillfail.start_transcripts_ms", "stillfail.start_accounts_ms",
         "stillfail.start_turns_ms", "stillfail.start_waits_ms", "stillfail.start_workers_ms",
+        "stillfail.wrk_perms_ms", "stillfail.wrk_read_lane_ms", "stillfail.wrk_handoff_ms",
+        "stillfail.wrk_connects_ms", "stillfail.attach_shell_ms", "stillfail.attach_db_ms",
       ].contains(k) => Some(IntAttr(n.to_int64()))
       _ => None
     }
@@ -262,7 +269,7 @@ fn serving_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] 
     let attr : Option[TraceAttr] = match (key, kv.1) {
       ("stillfail.handover", Bool(b)) => Some(BoolAttr(b))
       (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n &&
-      (k == "stillfail.serving_ms" || k == "stillfail.held_asks") => Some(IntAttr(n.to_int64()))
+      k == "stillfail.serving_ms" => Some(IntAttr(n.to_int64()))
       _ => None
     }
     match attr {

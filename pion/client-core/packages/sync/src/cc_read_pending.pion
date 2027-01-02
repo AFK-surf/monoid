@@ -469,13 +469,6 @@ fn ClientCore::stale_unread_ids_with_shared(self : ClientCore, st : String, thre
     sql::SqlResult::Ok(v) => v
   }
   if has_sc {
-    let (me, selves) = match shared_rows_viewer(self.db, st) {
-      sql::SqlResult::Ok(Some(v)) => (v.me, v.selves)
-      _ => match self.station_events(st) {
-        Some(ev) => match ev.shared_viewer { Some(v) => (v.me, v.selves); None => (ev.answered_as(), []) }
-        None => (self.events.viewer_email, [])
-      }
-    }
     match store::rows_typed(
       self.db,
       SHARED_THREAD_ROWS_SQL,
@@ -484,9 +477,25 @@ fn ClientCore::stale_unread_ids_with_shared(self : ClientCore, st : String, thre
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(srows) => {
+        let mut viewer : Option[(String, Array[String])] = None
         for sr in srows {
           let row_j = if sr.3.is_none() { shared_object_of_text(sr.2) } else { base_codec::json_obj([]) }
-          if row_is_unread_for_read(sr.3, row_j) && shared_said_unread_seq(shared_object_of_text(sr.1), me, selves, viewer_id=self.viewer_marks.sub) <= heal_seq.to_int64() {
+          if !row_is_unread_for_read(sr.3, row_j) { continue }
+          let (me, selves) = match viewer {
+            Some(v) => v
+            None => {
+              let v = match shared_rows_viewer(self.db, st) {
+                sql::SqlResult::Ok(Some(v)) => (v.me, v.selves)
+                _ => match self.station_events(st) {
+                  Some(ev) => match ev.shared_viewer { Some(v) => (v.me, v.selves); None => (ev.answered_as(), []) }
+                  None => (self.events.viewer_email, [])
+                }
+              }
+              viewer = Some(v)
+              v
+            }
+          }
+          if shared_said_unread_seq(shared_object_of_text(sr.1), me, selves, viewer_id=self.viewer_marks.sub) <= heal_seq.to_int64() {
             if sr.0.length() == 0 { had_blank_id = true } else if !ids.contains(sr.0) { ids.push(sr.0) }
           }
         }

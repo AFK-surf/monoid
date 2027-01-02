@@ -394,6 +394,8 @@ fn execute_connect_call(
   feishu_ticket : Option[FeishuThreadTicket] = None,
   feishu_base : String = "",
   slack_answered~ : Option[SlackAnswered] = None,
+  deadline_ms~ : Int64 = 0L,
+  req_cancelled~ : Option[AtomicInt] = None,
 ) -> Result[host_mesh::PeerAnswer, String] {
   if workspace == "" || peer == "" || here == "" {
     return Err("that connect does not run on this station")
@@ -402,14 +404,14 @@ fn execute_connect_call(
   let known = prop(request, "connect")
   let (id, origin) = (field(known, "id"), field(known, "origin"))
   if id == "" || origin == "" { return Err("that connect does not run on this station") }
-  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request, home_ws=home_ws, caller_station=peer) }
+  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request, home_ws=home_ws, caller_station=peer, stop=stop, deadline_ms=deadline_ms, req_cancelled=req_cancelled) }
   let local = connect_local_of(id, origin, here)
   let entry = match local_connect_entry(data, local) {
     Some(c) if c.enabled && connect_effective_ws(c, home_ws) == workspace => c
     _ => return Err("that connect does not run on this station")
   }
   if entry.kind == "plugin" {
-    return plugin_connect_call(data, here, workspace, entry.plugin_id + "@" + local, request, home_ws=home_ws, caller_station=peer)
+    return plugin_connect_call(data, here, workspace, entry.plugin_id + "@" + local, request, home_ws=home_ws, caller_station=peer, stop=stop, deadline_ms=deadline_ms, req_cancelled=req_cancelled)
   }
   let home_str = home_ws.unwrap_or("")
   let args = values(prop(request, "args"))
@@ -1070,6 +1072,7 @@ struct PeerConnectCall {
   here : String
   home : Option[String]
   stop : host_runtime::CancelToken
+  deadline_ms : Int64
   uploads : Mutex[Map[String, ConnectUploadRecord]]
   stands : Mutex[Map[String, String]]
   slack_answered : SlackAnswered
@@ -1082,11 +1085,17 @@ fn PeerConnectCall::run(self : PeerConnectCall, w : World) -> Unit {
     self.ask.discard_spool()
     return
   }
+  if self.deadline_ms > 0L && clock_monotonic_us() / 1000L >= self.deadline_ms {
+    cancel_feishu_work(self.feishu_ticket)
+    self.ask.discard_spool()
+    self.ask.answer(Err("the connect did not answer in time"))
+    return
+  }
   let request = match base_codec::json_parse(self.ask.request) {
     Ok(v) => v
     Err(e) => { cancel_feishu_work(self.feishu_ticket); self.ask.discard_spool(); self.ask.answer(Err(e)); return }
   }
-  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket, slack_answered=Some(self.slack_answered))
+  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket, slack_answered=Some(self.slack_answered), deadline_ms=self.deadline_ms, req_cancelled=Some(self.ask.cancel_flag()))
   cancel_feishu_work(self.feishu_ticket)
   if field(request, "op") != "upload" || res.is_err() { self.ask.discard_spool() }
   self.ask.answer(res)
@@ -1112,6 +1121,11 @@ fn peer_work_ticket(here : String, request : base_codec::Json) -> Option[FeishuT
   feishu_work_ticket(connect_local_of(id, origin, here), field(args[0], "channel"), field(args[0], "threadTs"))
 }
 
+fn peer_connect_call_deadline_ms(req : host_mesh::PeerRequest) -> Int64 {
+  let base_ms = if req.received_ms > 0L { req.received_ms } else { clock_monotonic_us() / 1000L }
+  base_ms + PEER_CONNECT_CALL_WAIT_MS
+}
+
 fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect_pool : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
   let _ = match connect_peer_ws(req, request, "that connect does not run on this station") {
     Ok(v) => v
@@ -1119,7 +1133,8 @@ fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect
   }
   let here = field(self.cloud_state(), "station")
   let ticket = peer_work_ticket(here, request)
-  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, uploads: self.connect_uploads, stands: self.connect_stands, slack_answered: self.slack_answered, groups: owner.group_bridge })
+  let deadline_ms = peer_connect_call_deadline_ms(req)
+  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, deadline_ms, uploads: self.connect_uploads, stands: self.connect_stands, slack_answered: self.slack_answered, groups: owner.group_bridge })
   if !connect_pool.submit(job) {
     cancel_feishu_work(ticket)
     req.discard_spool()

@@ -20,31 +20,48 @@ let MEMORY_STOPPED : String = "station stopping"
 /// The memory's word to stop, and the program it ends with it: an ask under way fails at once, none begins after.
 pub struct MemoryStop {
   token : host_runtime::CancelToken
-  // The program running, while its owner has not begun to reap it (its id is its own until then).
-  running : Mutex[Option[host_runtime::ChildTree]]
+  // The program running, while its owner has not begun to reap it (its id is its own until then),
+  // paired with a monotonic generation bumped on every began/ending transition.
+  running : Mutex[(Option[host_runtime::ChildTree], Int64)]
+  // Lock-free mirror of the running child PID (0 otherwise); use `child_snapshot()` for atomic `(pid, gen)`.
+  pid : AtomicInt
 }
 
-pub fn MemoryStop::new() -> MemoryStop { MemoryStop::{ token: host_runtime::CancelToken::new(), running: Mutex::new(None) } }
+pub fn MemoryStop::new() -> MemoryStop {
+  MemoryStop::{ token: host_runtime::CancelToken::new(), running: Mutex::new((None, 0L)), pid: AtomicInt::new(0) }
+}
+
+pub fn MemoryStop::pid(self : MemoryStop) -> Int { self.pid.load() }
+
+pub fn MemoryStop::child_snapshot(self : MemoryStop) -> (Int, Int64) {
+  let (_, gen) = self.running.lock()
+  let pid = self.pid.load()
+  self.running.unlock()
+  (pid, gen)
+}
 
 pub fn MemoryStop::said(self : MemoryStop) -> Bool { host_runtime::cancelled(self.token) }
 
 pub fn MemoryStop::say(self : MemoryStop) -> Unit {
   host_runtime::cancel(self.token)
-  self.running.with_lock(fn(r : Option[host_runtime::ChildTree]) -> Unit { match r { Some(t) => t.kill(); None => () } })
+  self.running.with_lock(fn(r : (Option[host_runtime::ChildTree], Int64)) -> Unit { match r.0 { Some(t) => t.kill(); None => () } })
 }
 
 // (one started as the stop was said is ended here: `say` saw none)
 fn MemoryStop::began(self : MemoryStop, c : proc::Child) -> Unit {
   let t = host_runtime::child_tree(c)
-  let _ = self.running.lock()
-  self.running.set(Some(t))
+  let pid = proc::child_pid(c)
+  let (_, gen) = self.running.lock()
+  self.running.set((Some(t), gen + 1L))
+  self.pid.store(if pid > 0 { pid } else { 0 })
   if self.said() { t.kill() }
   self.running.unlock()
 }
 
 fn MemoryStop::ending(self : MemoryStop) -> Unit {
-  let _ = self.running.lock()
-  self.running.set(None)
+  let (_, gen) = self.running.lock()
+  self.running.set((None, gen + 1L))
+  self.pid.store(0)
   self.running.unlock()
 }
 

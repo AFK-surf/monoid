@@ -146,12 +146,15 @@ test "fb293 pr1: structured skip decision preserves pinned primary reason alongs
     None => panic("active_jobs summary must be populated when inspect_jobs_always=true")
   }
 
-  // Cooldown reason
-  owner.failover.handoff_failed_at.set("s-pin-jobs", fb293_clock_ms() - 5000L)
+  // Cooldown reason (pinned synthetic clock avoids wall/sleep jitter)
+  let clk = ActorClock::new(fb293_clock_ms(), 10_000L)
+  let owner = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: Some(clk), runner_launches: None, suppress_host_daemons: false }) }
+  owner.failover.handoff_failed_at.set("s-pin-jobs", 5_000L)
   let dec_cd = handoff_auto_decision(db, owner, row, "s-pin-jobs", false, fb293_clock_ms(), inspect_jobs_always=true)
   debug_assert(!dec_cd.allowed && dec_cd.primary == "cooldown", "expected cooldown, got " + dec_cd.primary)
 
   // Query error -> fail-closed query_error
+  handoff_clear_cooldown(owner, "s-pin-jobs")
   let min_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   let dec_err = handoff_auto_decision(min_db, owner, row, "s-pin-jobs", false, fb293_clock_ms() + 60000L)
   debug_assert(!dec_err.allowed && dec_err.primary == "query_error", "expected query_error, got " + dec_err.primary)
@@ -386,7 +389,7 @@ test "fb293 pr1: TurnFailKind::Other rate-limit sync settle keeps retryAt strict
   hs_seed_connect(db, "s-other-pref", "a", "3.2")
   let tid_b = match db.first("SELECT id FROM threads WHERE thread_ts='3.2'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid_b") }
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-b','s-other-pref','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid_b)]).is_ok(), "seed t-b")
-  owner.failover.rate_limit_ctx.set("s-other-pref", ("t-b", HandoffAutoDecision::{ allowed: false, primary: "pinned", active_jobs: None, query_error: "" }))
+  owner.failover.rate_limit_ctx.set("s-other-pref", ("t-b", HandoffAutoDecision::{ allowed: false, primary: "pinned", active_jobs: None, query_error: "", cooldown_prior: "" }))
   let run_b = r2_make_run("a", "t-b", ["a"])
   let _ = complete_turn_after_settle(
     Some(w), None, eng, db, owner, "s-other-pref", run_b, Some("other: You've hit your usage limit"), TurnFailKind::Other,

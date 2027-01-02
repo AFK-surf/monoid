@@ -65,7 +65,7 @@ test "stations_overview_summary counts stations homed here and shared elsewhere 
   ]
   let rigs : Array[core_bus::TypedRigRow] = [so_rig("rig-shared", Some(true), None)]
   let ws_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station_memberships", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-shared")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::True), ("here", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Lab")), ("home", codec::Json::False)]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st-home-only")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::True), ("here", codec::Json::True)]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("rig-shared")), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Other")), ("home", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("workspace_name", codec::Json::String("Home")), ("home", codec::Json::False), ("here", codec::Json::True)]))]))]))]))]))
-  if !(stations_overview_summary(stations, rigs, ws_view=Some(ws_view)) == "2/3 在线 · 2 台跨 workspace") { panic("assert_eq failed at stations_overview_wbtest.mbt:84") }
+  if !(stations_overview_summary(stations, rigs, ws_view=settings::workspace_typed(Some(ws_view))) == "2/3 在线 · 2 台跨 workspace") { panic("assert_eq failed at stations_overview_wbtest.mbt:84") }
 }
 
 ///|
@@ -109,6 +109,11 @@ test "older cloud unavailable memberships shows explicit unavailable notice inst
   if !(t_ov.find("Owner:") is Option::None) { panic("assertion failed at stations_overview_wbtest.mbt:132: expected true") }
   let faults_ov = t_ov.audit()
   if !(faults_ov.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:134: " + faults_ov.join(" | ")) }
+}
+
+///|
+fn so_bus_obj(pairs : Array[(String, core_bus::BusJson)]) -> core_bus::BusJson {
+  core_bus::BusJson::Obj(pairs.take_imm())
 }
 
 ///|
@@ -380,7 +385,7 @@ test "stations overview systems: macOS, Windows, Linux by its names, FreeBSD, el
   sf::set_language(Some("zh"))
   let os = fn(o : String) { so_system(core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/x", "x", online=true), host: Some(core_bus::TypedHostRow::{ identity: "", os: o, egress_text: "", meters: core_bus::Rows::of([]) }) }) }
   if !(os("macOS 26.2") == "macOS" && os("Windows 11 Pro") == "Windows" && os("Ubuntu 24.04") == "Linux" && os("Arch Linux") == "Linux" && os("NixOS 25.05") == "Linux" && os("FreeBSD 14") == "FreeBSD" && os("Haiku R1") == "其他" && os("") == "") { panic("systems") }
-  let e = fn(id : String) { so_obj([("id", codec::Json::String(id)), ("workspaces", codec::Json::Array([so_obj([]), so_obj([])]))]) }
+  let e = fn(id : String) { so_bus_obj([("id", core_bus::BusJson::Str(id)), ("workspaces", core_bus::BusJson::Arr([so_bus_obj([]), so_bus_obj([])]))]) }
   if !(so_shared_count([e("a"), e("a"), e("b")], ["a", "b"]) == 2) { panic("dedupe") }
 }
 
@@ -446,16 +451,16 @@ test "stations overview needs-attention: requests first and answered in place, a
 ///|
 test "stations overview cross-workspace groups: by other workspace's name and owners, this one left out, a repeat kept" {
   let ws = fn(name : String, home : Bool, here : Bool, owner : String) {
-    so_obj([("workspace_name", codec::Json::String(name)), ("home", if home { codec::Json::True } else { codec::Json::False }), ("here", if here { codec::Json::True } else { codec::Json::False }), ("owners", codec::Json::Array([so_obj([("name", codec::Json::String(owner)), ("email", codec::Json::String(owner + "@example.com"))])]))])
+    so_bus_obj([("workspace_name", core_bus::BusJson::Str(name)), ("home", core_bus::BusJson::Bool(home)), ("here", core_bus::BusJson::Bool(here)), ("owners", core_bus::BusJson::Arr([so_bus_obj([("name", core_bus::BusJson::Str(owner)), ("email", core_bus::BusJson::Str(owner + "@example.com"))])]))])
   }
-  let entries = [
-    so_obj([("id", codec::Json::String("s1")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
-    so_obj([("id", codec::Json::String("s2")), ("workspaces", codec::Json::Array([ws("Lab", true, false, "zhou"), ws("Here", false, true, "lin")]))]),
+  let entries : ImmArray[core_bus::BusJson] = [
+    so_bus_obj([("id", core_bus::BusJson::Str("s1")), ("workspaces", core_bus::BusJson::Arr([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
+    so_bus_obj([("id", core_bus::BusJson::Str("s2")), ("workspaces", core_bus::BusJson::Arr([ws("Lab", true, false, "zhou"), ws("Here", false, true, "lin")]))]),
     // (another workspace of the same name, other owners: another group)
-    so_obj([("id", codec::Json::String("s3")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "ana")]))]),
-    so_obj([("id", codec::Json::String("s4")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin")]))]),
+    so_bus_obj([("id", core_bus::BusJson::Str("s3")), ("workspaces", core_bus::BusJson::Arr([ws("Here", true, true, "lin"), ws("Lab", false, false, "ana")]))]),
+    so_bus_obj([("id", core_bus::BusJson::Str("s4")), ("workspaces", core_bus::BusJson::Arr([ws("Here", true, true, "lin")]))]),
     // (not this workspace's now: left out)
-    so_obj([("id", codec::Json::String("gone")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
+    so_bus_obj([("id", core_bus::BusJson::Str("gone")), ("workspaces", core_bus::BusJson::Arr([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
   ]
   let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", os: "", os_icon: Option::None, rig: false, home: false, console_only: false, console_managed: false }) } }
   let gs = so_cross_groups(entries, name_of)
@@ -944,13 +949,13 @@ test "stations overview with no machine up: no heads to sort by, only who is dow
 }
 
 test "shared station warnings never list external workspace names or IDs" {
-  let warning = so_obj([
-    ("station", settings::str("atlas")),
-    ("shared_count", codec::Json::Number(3.0, None)),
-    ("workspaces", codec::Json::Array([
-      so_obj([("id", settings::str("ws1")), ("name", settings::str("Studio"))]),
-      so_obj([("name", settings::str("Hidden"))]),
-      so_obj([("id", settings::str("")), ("name", settings::str("Secret"))]),
+  let warning = so_bus_obj([
+    ("station", core_bus::BusJson::Str("atlas")),
+    ("shared_count", core_bus::BusJson::Num(3.0, "")),
+    ("workspaces", core_bus::BusJson::Arr([
+      so_bus_obj([("id", core_bus::BusJson::Str("ws1")), ("name", core_bus::BusJson::Str("Studio"))]),
+      so_bus_obj([("name", core_bus::BusJson::Str("Hidden"))]),
+      so_bus_obj([("id", core_bus::BusJson::Str("")), ("name", core_bus::BusJson::Str("Secret"))]),
     ])),
   ])
   if !so_mixed_stations([warning]).contains("atlas") { panic("external membership shown") }

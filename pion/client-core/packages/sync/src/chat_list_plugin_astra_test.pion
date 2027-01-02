@@ -1,0 +1,344 @@
+// Permanent regression tests for PR #18512 Codex Astra findings:
+// - P1-1: real decider rule (`views::chat_needs_viewer`) separating owner from `mine` participation
+// - P1-2: `active_asc` oldest-first cross-page sort across clean, dirty-merge, and canonical legacy paths
+// - P1-3: cross-page pre-pagination `decider` filtering & exact `needsMe`/`needsOthers` summary counts
+//         with over-cap (>500) omission (never faking 0) and `bad_params` without `needsHuman`
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "store"
+import "views"
+
+fn astra_setup_core(rt : effect::Runtime, tag : String) -> (ClientCore, String) {
+  let c = clpt_open(rt, tag, LwStation::new(rt))
+  let st = r12_st()
+  let ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\"},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}]}"
+  let _ = pcb_ok(c.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)]))
+  c.viewer_sub = "u-lin"
+  c.viewer_marks = views::ViewerMarks::{ ..c.viewer_marks, me: "lin@example.com", sub: "u-lin" }
+  (c, st)
+}
+
+fn astra_seed_need(
+  c : ClientCore,
+  st : String,
+  id : String,
+  ca : Int64,
+  at : Int64,
+  mine : Int,
+  extra_json : String,
+) -> Unit {
+  let j = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"" + id + "\",\"createdAt\":" + ca.to_string() + ",\"lastActiveAt\":" + at.to_string() + ",\"agents\":[{\"key\":\"k1\",\"process\":\"cold\",\"lastTurn\":{\"id\":\"t1\",\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\"}}]" + (if extra_json.length() > 0 { "," + extra_json } else { "" }) + "}"
+  let _ = pcb_ok(c.db.run(
+    "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,last_active,created_at,unread,mine,asks,running,waiting,watched,led,json) VALUES (?1,0,?2,?3,?2,?4,?5,0,?6,1,0,0,0,0,?7)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_str(id),
+      base_codec::json_int64(-at),
+      base_codec::json_int64(at),
+      base_codec::json_int64(ca),
+      base_codec::json_int(mine),
+      base_codec::json_str(j),
+    ],
+  ))
+}
+
+fn astra_drop_clp(c : ClientCore) -> Unit {
+  for s in [
+    "DROP TRIGGER IF EXISTS chat_clp_ins",
+    "DROP TRIGGER IF EXISTS chat_clp_upd_flags",
+    "DROP TRIGGER IF EXISTS chat_clp_upd_json",
+    "DROP TRIGGER IF EXISTS chat_clp_upd_key",
+    "DROP TRIGGER IF EXISTS chat_clp_del",
+    "DROP TRIGGER IF EXISTS chat_clp_tag_ins",
+    "DROP TRIGGER IF EXISTS chat_clp_tag_upd",
+    "DROP TRIGGER IF EXISTS chat_clp_tag_del",
+    "DROP TABLE IF EXISTS chat_clp_gram",
+    "DROP TABLE IF EXISTS chat_clp_span",
+    "DROP TABLE IF EXISTS chat_clp_tag",
+    "DROP TABLE IF EXISTS chat_clp_person",
+    "DROP TABLE IF EXISTS chat_clp_meta",
+    "DROP TABLE IF EXISTS chat_clp_state",
+  ] {
+    let _ = c.db.run(s, params=[])
+  }
+  c.db.verified_tables.remove("chat_clp_installed")
+  c.db.verified_tables.remove("chat_clp_objects_ok")
+}
+
+fn astra_sum(v : core_bus::TypedChatListPluginDataView) -> core_bus::TypedClpSummary {
+  match v.summary {
+    Some(s) => s
+    None => panic("missing summary")
+  }
+}
+
+fn astra_first_id(v : core_bus::TypedChatListPluginDataView) -> String {
+  if v.chats.items.length() == 0 { return "" }
+  let k = v.chats.items[0].k
+  let slash = k.index_of("/")
+  let tail = if slash >= 0 { k.slice(slash + 1, k.length()) } else { k }
+  let s2 = tail.index_of("/")
+  if s2 >= 0 { tail.slice(s2 + 1, tail.length()) } else { tail }
+}
+
+test "astra: P1-1 decider rule uses card assignee and creator, never mine participation" {
+  let rt = effect::Runtime::new()
+  let (c, st) = astra_setup_core(rt, "astra-p11")
+  let lin = "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}"
+  let wu = "\"creator\":{\"id\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}"
+  let card_wu = "\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"wu@example.com\",\"options\":[{\"label\":\"Yes\"}]}}"
+  let card_lin = "\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]}}"
+  let login_lin = "\"opener\":{\"led\":true,\"session\":\"lead\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"login\",\"assignee\":\"lin@example.com\",\"options\":[]}}"
+  // Direct unit check on `views::chat_needs_viewer` for led subchat login card vs led non-system card
+  let me_j = c.viewer_marks.me_json()
+  let mem = c.live_members_index(LW_WS)
+  let mk_j = fn(s : String) -> base_codec::Json { nr_json("{" + s + "}") }
+  r9t_must(views::chat_needs_viewer(mk_j(wu + "," + login_lin), me_j, fn() { mem }), "led subchat login card assigned to viewer must need viewer")
+  r9t_must(!views::chat_needs_viewer(mk_j(lin + ",\"opener\":{\"led\":true,\"session\":\"lead\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"options\":[]}}"), me_j, fn() { mem }), "led subchat normal card must not need viewer")
+  // Lin created (mine=1), card assigned to Wu -> 等他人 (dm=false)
+  astra_seed_need(c, st, "lin_card_wu", 100L, 500L, 1, lin + "," + card_wu)
+  // Wu created (mine=0), card assigned to Lin -> 等我 (dm=true)
+  astra_seed_need(c, st, "wu_card_lin", 101L, 400L, 0, wu + "," + card_lin)
+  // Plain text by Lin -> 等我 (dm=true)
+  astra_seed_need(c, st, "lin_words", 102L, 300L, 1, lin)
+  // Plain text by Wu -> 等他人 (dm=false)
+  astra_seed_need(c, st, "wu_words", 103L, 200L, 0, wu)
+  // Plain text by unknown -> 等我 (dm=true)
+  astra_seed_need(c, st, "anon_words", 104L, 100L, 0, "")
+  // Led subchats are excluded from chat_list_plugin (`m.led = 0`)
+  astra_seed_need(c, st, "led_login_lin", 105L, 50L, 0, wu + "," + login_lin)
+  r12_flush(c.db)
+
+  let v_all = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"sort\":\"active_asc\",\"limit\":10}")
+  let s_all = astra_sum(v_all)
+  r9t_must(s_all.needsHuman == 5 && s_all.needsMe == Some(3) && s_all.needsOthers == Some(2), "expected 5/3/2, got " + s_all.needsHuman.to_string() + "/" + s_all.needsMe.unwrap_or(-1).to_string() + "/" + s_all.needsOthers.unwrap_or(-1).to_string())
+  let v_me = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"me\",\"sort\":\"active_asc\",\"limit\":10}")
+  r9t_must(v_me.page.total == 3 && r18_clp_ids(v_me) == "anon_words,lin_words,wu_card_lin", "decider=me got " + r18_clp_ids(v_me))
+  let v_oth = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"others\",\"sort\":\"active_asc\",\"limit\":10}")
+  r9t_must(v_oth.page.total == 2 && r18_clp_ids(v_oth) == "wu_words,lin_card_wu", "decider=others got " + r18_clp_ids(v_oth))
+  for ch in v_me.chats.items { r9t_must(ch.dm == Some(true), "me row missing dm=true: " + ch.k) }
+  for ch in v_oth.chats.items { r9t_must(ch.dm == Some(false), "others row missing dm=false: " + ch.k) }
+
+  // decider without needsHuman is rejected
+  let bad_topic = protocol::Topic::{
+    name: "chatListPluginData",
+    params: [
+      ("scope", base_codec::json_str(LW_WS)),
+      ("includeMeta", base_codec::json_bool(true)),
+      ("query", nr_json("{\"scope\":\"all\",\"decider\":\"me\"}")),
+    ],
+  }
+  match c.evaluate_chat_list_plugin_topic(701L, bad_topic) {
+    Some(protocol::CoreEvent::Err(_, e)) if e.code == "bad_params" => ()
+    _ => panic("decider without needsHuman must return bad_params")
+  }
+  c.stop()
+
+  // Local device space (`me=""`, `id="local"`)
+  let rt2 = effect::Runtime::new()
+  let (c2, st2) = astra_setup_core(rt2, "astra-p11-local")
+  c2.viewer_sub = "local"
+  c2.viewer_marks = views::ViewerMarks::{ ..c2.viewer_marks, me: "", sub: "local" }
+  astra_seed_need(c2, st2, "loc_me", 10L, 100L, 1, "\"creator\":{\"id\":\"local\",\"name\":\"Lin\"}")
+  astra_seed_need(c2, st2, "loc_wu", 11L, 90L, 1, lin + "," + card_wu)
+  r12_flush(c2.db)
+  let vl = r18_clp_view(c2, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"me\",\"limit\":10}")
+  r9t_must(vl.page.total == 1 && r18_clp_ids(vl) == "loc_me", "local space decider=me got " + r18_clp_ids(vl))
+  c2.stop()
+}
+
+test "astra: P1-2 active_asc oldest-first and P1-3 101-row cross-page decider across clean, dirty, and legacy paths" {
+  let base = 1790000000000L
+  let lin = "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}"
+  let card_wu = "\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"wu@example.com\",\"options\":[{\"label\":\"Yes\"}]}}"
+  let card_lin = "\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]}}"
+  for mode in ["clean", "dirty", "legacy"] {
+    let rt = effect::Runtime::new()
+    let (c, st) = astra_setup_core(rt, "astra-p12-" + mode)
+    if mode == "clean" || mode == "dirty" {
+      let _ = ensure_chat_clp_ddl_only(c.db)
+    }
+    for i in 1..=100 {
+      let id = "c" + i.to_string()
+      astra_seed_need(c, st, id, base + i.to_int64(), base + 1000L + i.to_int64(), 1, lin + "," + card_wu)
+    }
+    if mode == "dirty" {
+      r12_flush(c.db)
+    }
+    // #101 has newest created_at (base+101) but OLDEST last_active (base+110), and is the ONLY chat needing viewer
+    astra_seed_need(c, st, "c101", base + 101L, base + 110L, 1, lin + "," + card_lin)
+    if mode == "clean" {
+      r12_flush(c.db)
+    } else if mode == "legacy" {
+      astra_drop_clp(c)
+    }
+
+    let v_all = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"sort\":\"active_asc\",\"limit\":100}")
+    let s_all = astra_sum(v_all)
+    r9t_must(astra_first_id(v_all) == "c101", mode + ": active_asc first must be c101, got " + astra_first_id(v_all))
+    r9t_must(v_all.page.total == 101 && s_all.needsHuman == 101 && s_all.needsMe == Some(1) && s_all.needsOthers == Some(100), mode + ": expected 101/1/100")
+
+    let v_me = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"me\",\"sort\":\"active_asc\",\"limit\":100}")
+    r9t_must(v_me.page.total == 1 && r18_clp_ids(v_me) == "c101", mode + ": decider=me must return c101, got " + r18_clp_ids(v_me))
+    let s_me = astra_sum(v_me)
+    r9t_must(s_me.needsMe == Some(1) && s_me.needsOthers == Some(100), mode + ": decider=me keeps full summary counts")
+    c.stop()
+  }
+}
+
+test "astra: P1-3 over-cap (>500) omits needsMe/needsOthers without faking 0 while decider filter stays exact" {
+  let rt = effect::Runtime::new()
+  let (c, st) = astra_setup_core(rt, "astra-cap500")
+  let base = 1790000000000L
+  let sql_seed = "INSERT INTO chat(station,archived,id,ord,session,last_active,created_at,unread,mine,asks,running,waiting,watched,led,json) WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<=504) SELECT ?1,0,'w'||x,-(?2+1000+x),'w'||x,?2+1000+x,?2+x,0,1,1,0,0,0,0,json_object('id','w'||x,'session','w'||x,'createdAt',?2+x,'lastActiveAt',?2+1000+x,'creator',json_object('id','u-lin','email','lin@example.com'),'card',json_object('seq',3,'card',json_object('type','options','assignee','wu@example.com'))) FROM seq"
+  let _ = pcb_ok(c.db.run(sql_seed, params=[base_codec::json_str(st), base_codec::json_int64(base)]))
+  astra_seed_need(c, st, "mine_last", base + 600L, base + 50L, 1, "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\"}}")
+  r12_flush(c.db)
+
+  let v_all = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"sort\":\"active_asc\",\"limit\":10}")
+  let s_all = astra_sum(v_all)
+  r9t_must(v_all.page.total == 506 && s_all.needsHuman == 506 && s_all.needsMe is None && s_all.needsOthers is None, "over 500 must omit needsMe/needsOthers, got total=" + v_all.page.total.to_string() + " nh=" + s_all.needsHuman.to_string() + " nm=" + s_all.needsMe.unwrap_or(-1).to_string())
+  let v_me = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"me\",\"sort\":\"active_asc\",\"limit\":10}")
+  r9t_must(v_me.page.total == 1 && r18_clp_ids(v_me) == "mine_last" && astra_sum(v_me).needsMe is None, "over 500 decider=me must return mine_last accurately")
+  c.stop()
+}
+
+test "astra: P2-5/6 decider reads minimal fields (ignores 1KiB options.detail), batches <=256, and matches full JSON" {
+  let rt = effect::Runtime::new()
+  let (c, sh) = clpt_open_with_shell(rt, "astra-p25", LwStation::new(rt))
+  let st = r12_st()
+  let ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\"},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}]}"
+  let _ = pcb_ok(c.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)]))
+  c.viewer_sub = "u-lin"
+  c.viewer_marks = views::ViewerMarks::{ ..c.viewer_marks, me: "lin@example.com", sub: "u-lin" }
+  let base = 1790000000000L
+  let detail_sb = StringBuilder::new()
+  for _ in 0..<1024 { detail_sb.write_byte(100 as Byte) }
+  let detail_1k = detail_sb.to_string()
+  // 505 cards assigned to Wu with 1 KiB options[0].detail each + 1 card assigned to Lin
+  let sql_seed = "INSERT INTO chat(station,archived,id,ord,session,last_active,created_at,unread,mine,asks,running,waiting,watched,led,json) WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<=504) SELECT ?1,0,'d'||x,-(?2+1000+x),'d'||x,?2+1000+x,?2+x,0,1,1,0,0,0,0,json_object('id','d'||x,'session','d'||x,'createdAt',?2+x,'lastActiveAt',?2+1000+x,'creator',json_object('id','u-lin','email','lin@example.com'),'card',json_object('seq',3,'card',json_object('type','options','assignee','wu@example.com','options',json_array(json_object('label','Yes','detail',?3))))) FROM seq"
+  let _ = pcb_ok(c.db.run(sql_seed, params=[base_codec::json_str(st), base_codec::json_int64(base), base_codec::json_str(detail_1k)]))
+  let big_card_lin = "\"creator\":{\"id\":\"u-wu\",\"email\":\"wu@example.com\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\",\"detail\":\"" + detail_1k + "\"}]}}"
+  astra_seed_need(c, st, "d_lin", base + 600L, base + 50L, 1, big_card_lin)
+  // Parity cases: system card (vault/adb), login card, decision w/ and w/o card, need w/ message+decider, string creator
+  let parity_cases : Array[(String, String)] = [
+    ("p_vault_wu", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"wu@example.com\",\"vault\":{\"request\":\"r1\"}}}"),
+    ("p_vault_anon", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"vault\":{\"request\":\"r2\"}}}"),
+    ("p_adb_ext", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"ext@other.org\",\"adb\":{\"device\":\"d1\"}}}"),
+    ("p_login_ext", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"login\",\"assignee\":\"ext@other.org\"}}"),
+    ("p_dec_card_wu", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"decision\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"wu@example.com\"}}"),
+    ("p_dec_opts", "\"creator\":{\"id\":\"u-wu\",\"email\":\"wu@example.com\"},\"decision\":{\"seq\":5,\"options\":[{\"label\":\"Go\",\"detail\":\"" + detail_1k + "\"}]}"),
+    ("p_need_wu", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"need\":{\"seq\":6,\"message\":{\"text\":\"hi\"},\"decider\":\"wu@example.com\"}"),
+    ("p_creator_str", "\"creator\":\"wu@example.com\""),
+  ]
+  for i, pc in parity_cases {
+    astra_seed_need(c, st, pc.0, base + 700L + i.to_int64(), base + 60L + i.to_int64(), 1, pc.1)
+  }
+  r12_flush(c.db)
+
+  let sh_before = sh.ran.length()
+  let dm_out : Map[String, Bool] = Map::new()
+  let all_keys : Array[(String, Int, String)] = []
+  for x in 1..=505 { all_keys.push((st, 0, "d" + x.to_string())) }
+  all_keys.push((st, 0, "d_lin"))
+  for pc in parity_cases { all_keys.push((st, 0, pc.0)) }
+  let me_j = c.viewer_marks.me_json()
+  let mem = c.live_members_index(LW_WS)
+  let _ = pcb_ok(clp_fetch_decider_map(c.db, all_keys, me_j, fn() { mem }, dm_out))
+  let sh_after = sh.ran.length()
+  let decider_sql_bytes = clpt_sum_sql_bytes(c, sh, sh_before, sh_after)
+  // 514 keys must split across >= 3 batches (<= 256 per batch) and never read the 506 * 1 KiB detail payload
+  r9t_must(sh_after - sh_before >= 3, "514 keys must batch <=256 per SQL query, ran " + (sh_after - sh_before).to_string())
+  r9t_must(decider_sql_bytes < 120000, "minimal decider fields must skip 1KiB options.detail, got sql_bytes=" + decider_sql_bytes.to_string())
+  for i in sh_before..<sh_after {
+    r9t_must(sh.ran_params[i].length() <= 768, "batch exceeded safe bind-var bound: " + sh.ran_params[i].length().to_string())
+  }
+  for pc in parity_cases {
+    let full_j = nr_json("{" + pc.1 + "}")
+    let want = views::chat_needs_viewer(full_j, me_j, fn() { mem })
+    let got = dm_out.get(clp_decider_map_key(st, 0, pc.0)).unwrap_or(!want)
+    r9t_must(got == want, "parity mismatch for " + pc.0 + ": got=" + got.to_string() + " want=" + want.to_string())
+  }
+  r9t_must(dm_out.get(clp_decider_map_key(st, 0, "d_lin")) == Some(true), "d_lin must be true")
+  r9t_must(dm_out.get(clp_decider_map_key(st, 0, "d1")) == Some(false), "d1 must be false")
+  c.stop()
+  sh.dispose()
+}
+
+test "astra: P2-7 head_entry budget probe computes exact dm bytes with 0-byte drift" {
+  for want_me in [true, false] {
+    let rt = effect::Runtime::new()
+    let (c, st) = astra_setup_core(rt, "astra-p27-" + (if want_me { "me" } else { "oth" }))
+    let assignee = if want_me { "lin@example.com" } else { "wu@example.com" }
+    astra_seed_need(c, st, "one_exact_budget_row", 100L, 200L, 1, "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"" + assignee + "\"}}")
+    r12_flush(c.db)
+    let full_v = r18_clp_view(c, "{\"scope\":\"all\",\"activeOnly\":true,\"limit\":10}")
+    r9t_must(full_v.chats.items.length() == 1 && full_v.chats.items[0].dm == Some(want_me), "seed dm mismatch")
+    let wire_only = core_bus::TypedChatListPluginDataView::{
+      ..full_v,
+      hostRows: None,
+      qfp: None,
+      snapVer: None,
+      rowCursors: None,
+      startOffset: None,
+      hostSearchApplied: None,
+    }
+    let exact = clp_json_bytes(wire_only)
+    r9t_must(exact > CLP_MIN_MAX_BYTES, "seed exact must exceed CLP_MIN_MAX_BYTES (256), got " + exact.to_string())
+    let eval_at = fn(cap : Int) -> Option[protocol::CoreEvent] {
+      c.evaluate_chat_list_plugin_topic(702L, protocol::Topic::{
+        name: "chatListPluginData",
+        params: [
+          ("scope", base_codec::json_str(LW_WS)),
+          ("includeMeta", base_codec::json_bool(true)),
+          ("maxBytes", base_codec::json_int(cap)),
+          ("query", nr_json("{\"scope\":\"all\",\"activeOnly\":true,\"limit\":10}")),
+        ],
+      })
+    }
+    match eval_at(exact) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatListPluginData(v))) =>
+      r9t_must(v.chats.items.length() == 1 && v.chats.items[0].dm == Some(want_me), "exact budget must fit with true dm")
+      other => panic("exact budget failed for want_me=" + want_me.to_string() + ": " + (match other { Some(protocol::CoreEvent::Err(_, e)) => e.code + " " + e.message; _ => "other" }))
+    }
+    match eval_at(exact - 1) {
+      Some(protocol::CoreEvent::Err(_, e)) if e.code == "payload_too_large" => ()
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatListPluginData(v2))) =>
+      panic("exact-1 returned view! exact=" + exact.to_string() + " v2_bytes=" + clp_json_bytes(v2).to_string() + " has_sum=" + v2.summary.is_some().to_string() + " full_has_sum=" + full_v.summary.is_some().to_string())
+      other => panic("exact-1 must reject with payload_too_large for want_me=" + want_me.to_string() + ": " + (match other { Some(protocol::CoreEvent::Err(_, e)) => e.code; _ => "other" }))
+    }
+    c.stop()
+  }
+}
+
+test "astra: R4 mine_only_policy flip invalidates old cursor and returns page.reset=true" {
+  let rt = effect::Runtime::new()
+  let (c, st) = astra_setup_core(rt, "astra-r4-mp")
+  let base = 1790000000000L
+  for i in 1..=5 {
+    astra_seed_need(c, st, "mp_m" + i.to_string(), base + i.to_int64(), base + 100L + i.to_int64(), 1, "")
+    astra_seed_need(c, st, "mp_o" + i.to_string(), base + 10L + i.to_int64(), base + 200L + i.to_int64(), 0, "")
+  }
+  r12_flush(c.db)
+  let p1 = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"limit\":2}")
+  let cur_un = match p1.page.cursor {
+    Some(cur) if cur.length() > 0 => cur
+    _ => panic("expected cursor from first unlocked page")
+  }
+  // Flip mine_only_policy false -> true with old cursor
+  let _ = c.membership.note_ui_config(LW_WS, base_codec::json_obj([("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(true))]))]))
+  let p_lk = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"limit\":2,\"cursor\":\"" + cur_un + "\"}")
+  r9t_must(p_lk.page.reset == Some(true) && p_lk.policy.mineOnly && p_lk.page.total == 5, "lock flip must reset cursor and return 5 mine rows")
+  let cur_lk = match p_lk.page.cursor {
+    Some(cur) if cur.length() > 0 => cur
+    _ => panic("expected cursor from locked page")
+  }
+  // Flip mine_only_policy true -> false with locked cursor
+  let _ = c.membership.note_ui_config(LW_WS, base_codec::json_obj([("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(false))]))]))
+  let p_ul = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"limit\":2,\"cursor\":\"" + cur_lk + "\"}")
+  r9t_must(p_ul.page.reset == Some(true) && !p_ul.policy.mineOnly && p_ul.page.total == 10, "unlock flip must reset cursor and return all 10 rows")
+  c.stop()
+}

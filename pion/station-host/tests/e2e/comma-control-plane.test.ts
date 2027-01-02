@@ -467,8 +467,15 @@ test("Comma control-plane E2E: enroll --provider comma, comma-member+jwt isolati
     const threadId = Number(started.result.thread);
     const prompts = await waitFor("claude prompt received", () => {
       if (!existsSync(promptLog)) return null;
-      const lines = readFileSync(promptLog, "utf8").trim().split("\n").filter(Boolean);
-      return lines.length > 0 ? lines.map((l) => JSON.parse(l)) : null;
+      try {
+        const raw = readFileSync(promptLog, "utf8");
+        const end = raw.lastIndexOf("\n");
+        if (end < 0) return null;
+        const lines = raw.slice(0, end).split("\n").filter(Boolean);
+        return lines.length > 0 ? lines.map((l) => JSON.parse(l)) : null;
+      } catch {
+        return null;
+      }
     }, 20_000);
     assert.match(prompts[0].prompt, /look at the build/);
     const statusRes = await toolCall(tools, "session.status", { thread: String(threadId) });

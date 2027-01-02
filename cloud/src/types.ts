@@ -36,20 +36,15 @@ export const CLIENT_FEATURE_KEYS = [
   "presets", "memory", "mcp", "jobs", "plugins", "tags", "archiving", "backup",
 ] as const;
 export type ClientFeatureKey = (typeof CLIENT_FEATURE_KEYS)[number];
-/** What an org's workspace shows its owners and admins alone until its console says otherwise (`directory/types.ts`
- * `defaultFeatureRule`): its running and managing, which they set up in the app. The rest is shown to everyone until
- * it is narrowed. */
-export const ORG_MANAGED_FEATURES = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"] as const satisfies readonly ClientFeatureKey[];
 /** Who a feature is shown to beside none: the people of these departments (`org_teams.id`, each with every department
  * under it), these accounts, and with `managers` the workspace's owners and admins. */
 export interface ClientFeatureAudience { teams?: string[]; users?: string[]; managers?: boolean }
 /** `all` (everyone), `off` (no one), `managers` (its owners and admins alone), or an audience. Only what differs from
- * the workspace's default (`directory/types.ts` `defaultFeatureRule`) is kept. */
+ * the workspace's default (`directory/types.ts` `UiDefaults`) is kept. */
 export type ClientFeatureRule = "all" | "off" | "managers" | ClientFeatureAudience;
-/** A workspace's `ui_config` as it is kept: what the operator and the org's console (`chats_mine_only`) and the org's
- * console (`features`) set apart from the workspace's defaults. A workspace of no org shows every chat and feature; an
- * org's shows its members their own chats alone (`chats_mine_only: false` shows them all) and
- * `ORG_MANAGED_FEATURES` to its owners and admins. Read by the org's console alone; a member is told what it comes to for them
+/** A workspace's `ui_config` as it is kept: what the operator's console (`chats_mine_only`) and the org's console
+ * (`features`) set apart from the workspace's defaults (`directory/types.ts` `UiDefaults`; with none given, every chat
+ * and feature is shown). Read by those consoles alone; a member is told what it comes to for them
  * (`WorkspaceUiConfig`), never whom it names. */
 export interface WorkspaceUiPolicy { chats_mine_only?: boolean; features?: Partial<Record<ClientFeatureKey, ClientFeatureRule>> }
 
@@ -68,6 +63,8 @@ export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "dire
  * first (its home, whose owners and admins manage the machine); absent where this is its home.
  */
 export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true; /** An org's own station (`org_stations`); absent for anyone else's. */ managed?: "org" }
+/** How a compute pool's machines keep the workspaces they serve apart: only a sandboxed pool takes a vault's secrets. */
+export type OrgIsolation = "sandboxed" | "shared_os";
 /** A rig (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's (`owner`, who added it). */
 export interface RigView { managed?: "org"; pool_id?: string; pool_name?: string; isolation_mode?: OrgIsolation; vault_allow?: boolean; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
 /** `source`: in an org's workspace alone, whether its rules let them in (`iam`) or they are a guest. */
@@ -190,201 +187,4 @@ export interface InviteCodeView {
   used_by: UserView | null;
   /** The workspace it created (null once that was deleted). */
   workspace: { id: string; name: string } | null;
-}
-
-// ── enterprise orgs (directory/orgs.ts, directory/org-iam.ts) ───────────────
-
-/** A role of an org's control plane as consoles from before RFD v4 read it (`/grants`, `roles`): an owner, an admin of
- * any kind, an auditor. None of them lets anyone into a workspace of it. */
-export type OrgControlRole = "owner" | "admin" | "auditor";
-/** A permission of an org's control plane (RFD v4.1 §1.1, directory/org-iam.ts `PERM_SCOPES`). */
-export type OrgPerm = "org.settings.write" | "audit.read" | "roles.manage" | "bindings.manage" | "people.manage" | "workspaces.manage" | "infra.manage";
-export type OrgStatus = "active" | "suspended";
-/** How a compute pool's machines keep the workspaces they serve apart: only a sandboxed pool takes a vault's secrets. */
-export type OrgIsolation = "sandboxed" | "shared_os";
-/** An org's station: one running agents for one workspace, or a compute node of one pool. */
-export type OrgStationMode = "agent" | "compute";
-
-export interface OrgTeamView {
-  id: string;
-  parent_id: string | null;
-  path: string;
-  depth: number;
-  name: string;
-  manager_sub: string | null;
-  created_at: number;
-  members: number;
-  /** The bindings in force deleting it takes with it (on it, or over its subtree), whoever reads: a count alone. */
-  bindings?: number;
-  /** In a list read: the reader's own accounts (but a suspended one) that putting into it the cloud would refuse, it
-   * opening a workspace the reader does not manage (`#guardSelf`), so a console says so before asking; never which
-   * workspace or whose rule. */
-  self_blocked_subs?: string[];
-  /** In a list read: the parents it may not be moved under, its subtree holding one of the reader's active accounts
-   * that the move would let into a workspace the reader does not manage (`#guardSelf`). */
-  self_move_blocked?: string[];
-}
-
-export interface OrgGrantView {
-  id: string;
-  principal_type: "user" | "team";
-  principal_id: string;
-  role: OrgControlRole;
-  scope_type: "org" | "team";
-  scope_id: string;
-  granted_by: string;
-  created_at: number;
-}
-
-/** A role of an org: a built-in one (`builtin`), or one it made of control-plane permissions. */
-export interface OrgRoleView {
-  id: string;
-  name: string;
-  description: string;
-  kind: "control" | "workspace";
-  builtin: boolean;
-  scope_kinds: ("org" | "team" | "workspace")[];
-  permissions: OrgPerm[];
-  created_by: string | null;
-  created_at: number | null;
-}
-
-/** A role given to a person or a team over the org, a team's subtree or one workspace (`ws_admin`, `ws_member`). */
-export interface OrgBindingView {
-  id: string;
-  principal_type: "user" | "team";
-  principal_id: string;
-  role_id: string;
-  scope_type: "org" | "team" | "workspace";
-  scope_id: string;
-  granted_by: string;
-  reason: string;
-  created_at: number;
-  expires_at: number | null;
-}
-
-export interface OrgAccessRuleView {
-  id: string;
-  workspace: string;
-  principal_type: "user" | "team";
-  principal_id: string;
-  role: "admin" | "member";
-  granted_by: string;
-  reason: string;
-  created_at: number;
-  expires_at: number | null;
-}
-
-export interface OrgWorkspaceView {
-  id: string;
-  name: string;
-  created_at: number;
-  team_id: string | null;
-  /** Those its access rules let in. */
-  members: number;
-  /** Those let in as guests (not of the org). */
-  guests: number;
-  stations: number;
-  rigs: number;
-  max_members: number | null;
-  max_stations: number | null;
-  hub_enabled: boolean;
-  transport_mode?: WorkspaceTransportMode;
-  allow_guests_override: boolean | null;
-  allow_external_xshare_override: boolean | null;
-  /** Its one agent station, if any. */
-  agent_station: string | null;
-  agent_stations: string[];
-  unclaimed_stations: Pick<StationView, "id" | "name" | "last_seen" | "version">[];
-  /** The compute pools serving it. */
-  pools: { id: string; allow_vault_inject: boolean }[];
-  /** What of its members' app is turned off, as kept (`WorkspaceUiPolicy`); null with nothing. */
-  ui_config: WorkspaceUiPolicy | null;
-}
-
-export interface OrgMemberView {
-  sub: string | null;
-  email: string;
-  name: string;
-  status: OrgStatus | "pending";
-  added_by: string;
-  added_at: number;
-  /** The teams they are of (an email waiting, the teams it joins as it first signs in). */
-  teams: string[];
-  /** The control role an email waiting takes up as it first signs in (`initial_role_id` as before RFD v4). */
-  control_role?: OrgControlRole;
-  /** The role an email waiting is bound to as it first signs in: an owner's alone, the operator's to give. */
-  initial_role_id?: "owner";
-  /** The org's workspaces they are in, and how. */
-  workspaces: { id: string; role: Role }[];
-  /** The bindings in force naming them, whoever reads (offboarding takes them): a count alone, none for an email. */
-  direct_bindings?: number;
-}
-
-export interface OrgPoolView {
-  id: string;
-  name: string;
-  description: string;
-  team_id: string | null;
-  isolation_mode: OrgIsolation;
-  created_at: number;
-  stations: string[];
-  workspaces: { workspace: string; allow_vault_inject: boolean; granted_by: string; created_at: number }[];
-}
-
-export interface OrgStationView {
-  id: string;
-  name: string;
-  mode: OrgStationMode;
-  workspace_id: string | null;
-  pool_id: string | null;
-  /** Whether the machine says it runs one way (`x-stillfail-caps: org-oneway`): a compute node serves only then. */
-  org_capable: boolean;
-  enrolled_at: number;
-  enrolled_by: string;
-  last_seen: number | null;
-  version: string | null;
-}
-
-export interface OrgProvisionKeyView {
-  id: string;
-  org: string;
-  name: string;
-  prefix: string;
-  mode: OrgStationMode;
-  workspace_id: string | null;
-  pool_id: string | null;
-  created_by: string;
-  created_at: number;
-  expires_at: number | null;
-  last_used_at: number | null;
-  revoked_at: number | null;
-}
-
-/** Who a workspace's rules let in now, each with the rules that do and the teams between (GET /v1/orgs/:org/access). */
-export interface OrgAccessReview {
-  workspace: string;
-  members: {
-    sub: string;
-    email: string;
-    name: string;
-    role: "admin" | "member";
-    /** When the last rule letting them in ends; null where one never does. */
-    expires_at: number | null;
-    sources: { rule: string; principal_type: "user" | "team"; role: "admin" | "member"; expires_at: number | null; teams: { id: string; name: string }[] }[];
-  }[];
-  guests: { sub: string; email: string; name: string }[];
-}
-
-/** One row of an org's audit log (org-audit.ts). `detail` is a JSON object as text. */
-export interface OrgAuditEvent {
-  id: string;
-  created_at: number;
-  actor_sub: string;
-  actor_email: string;
-  action: string;
-  target_kind: string;
-  target_id: string;
-  target_label: string;
-  detail: string;
 }

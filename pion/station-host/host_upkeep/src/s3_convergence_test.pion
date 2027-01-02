@@ -28,8 +28,10 @@ fn s3_conv_fake_sink(list_res : Result[Bytes, station_replica::S3ErrorKind]) -> 
     now_ms: fn() { 1700000000000L },
     get_versioned: fn(_k : String, _l : Int) -> Result[station_replica::S3Range, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::NotFound) },
     get_range: fn(_k : String, _o : Option[Int64], _l : Int, _e : Option[String]) -> Result[station_replica::S3Range, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::NotFound) },
+    get_range_batch: None,
     head_version: fn(_k : String, _e : String) -> Result[Option[station_replica::S3Version], station_replica::S3ErrorKind] { Ok(None) },
     head_object: fn(_k : String) -> Result[Option[Int64], station_replica::S3ErrorKind] { Ok(None) },
+    head_object_batch: None,
     list_prefix: fn(_p : String, _after : String, _tok : Option[String]) -> Result[Bytes, station_replica::S3ErrorKind] {
       list_res
     },

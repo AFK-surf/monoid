@@ -60,8 +60,8 @@ fn enroll_viewer(core : Core, station : String, card : EnrollCard) -> EnrollStan
   }
   let ws = if card.ws != "" { card.ws } else { workspace_of(station) }
   let w = (core.topic)("workspace", ws_params(ws)).get()
-  let role = match w.value {
-    Some(_) => text(w.value, "role")
+  let role = match workspace_typed(w.value) {
+    Some(wv) => wv.role.unwrap_or("")
     Option::None => return if w.error is Some(_) { EnrollStanding::Viewer } else { EnrollStanding::Unknown }
   }
   if role == "viewer" {

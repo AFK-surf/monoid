@@ -1069,23 +1069,16 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   // (what it asks is the viewer's to decide, or another's: let go of by the viewer alone, whatever an app from before let go of)
   let me = marks_viewer(self.viewer_email, self.reads.viewer_id)
   let asks_me = row_now is Some(row) && asks_viewer(row, me, self.reads.members)
-  let row_system = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
-      None => false
-    }
-    None => false
-  }
+  let row_card = match row_now { Some(row) => card_of_row(row); None => None }
+  let row_system = row_card is Some(d) && is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
   let sent_answer = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
-  let pending = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(d) => {
-        let seq = j_opt_int(d, "seq").unwrap_or(0)
-        if sent_answer(seq) { Some(None) } else { Some(Some((seq, asks_me && is_dismissed_card(d)))) }
-      }
-      None => Some(None)
+  let pending = match (row_now, row_card) {
+    (Some(_), Some(d)) => {
+      let seq = j_opt_int(d, "seq").unwrap_or(0)
+      if sent_answer(seq) { Some(None) } else { Some(Some((seq, asks_me && is_dismissed_card(d)))) }
     }
-    None => None
+    (Some(_), None) => Some(None)
+    _ => None
   }
   if self.has_any_card { cards_in_messages(messages, pending, sending, self.lang, pending_system=row_system, sending_raw~) }
   let under = if self.has_any_install { blocked_under(messages) } else { messages }
@@ -1140,9 +1133,10 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   }
   let muted : Option[Bool] = if base_codec::json_get(self.chat_doc, "muted") is Some(base_codec::Json::Bool(true)) { Some(true) } else { None }
   let archivable : Option[Bool] = if !self.eff_archived_bool && archivable_row(self.chat_doc, unread=Some(false), pinned=self.chat_row_ov.pin_override) { Some(true) } else { None }
+  // (a card that is over answers what was asked with it, not what its post asks in words still)
   let answered = fn(seq : Int) -> Bool {
     if sent_answer(seq) { return true }
-    if !self.has_any_card { return false }
+    if !self.has_any_card || row_card is None { return false }
     for m in shown_messages {
       if m.seq.to_int() == seq &&
       (match m.card { Some(c) => shown_card_settled(c); None => false }) &&
@@ -1150,11 +1144,8 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     }
     false
   }
-  let decision = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(card) => if !answered(j_opt_int(card, "seq").unwrap_or(0)) { Some(row_decision_shown(card, self.lang)) } else { None }
-      None => None
-    }
+  let decision = match row_card {
+    Some(card) => if !answered(j_opt_int(card, "seq").unwrap_or(0)) { Some(row_decision_shown(card, self.lang)) } else { None }
     None => None
   }
   let asks = match row_now {

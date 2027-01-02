@@ -240,14 +240,14 @@ fn tap_once_on(t : ui::Tester, s : String) -> Unit {
 test "the chat's sheet going down takes no tap: the field tapped through it is the field's" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-info")
-  if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at motion_wbtest.mbt:246: expected true") }
+  if !(t.find("Opus 5.5 · High") is Some(_)) { panic("assertion failed at motion_wbtest.mbt:246: expected true") }
   // the scrim, tapped: let go of
   t.tap_once(195.0, 60.0)
   t.frame()
   if !(!sf::presenting()) { panic("assertion failed at motion_wbtest.mbt:250: expected true") }
   // still going down, drawn over the field
   if !(sf::presented_drawn()) { panic("assertion failed at motion_wbtest.mbt:252: expected true") }
-  if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at motion_wbtest.mbt:253: expected true") }
+  if !(t.find("Opus 5.5 · High") is Some(_)) { panic("assertion failed at motion_wbtest.mbt:253: expected true") }
   match t.query(view::Role::TextField) {
     Some(field) => {
 

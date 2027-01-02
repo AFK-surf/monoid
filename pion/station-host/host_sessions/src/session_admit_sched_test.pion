@@ -84,3 +84,42 @@ test "a speed rule admits only profiles serving Ultrafast for the requested mode
   sched_must(pick(["plain"]) is Err(_), "no compatible subscription")
   db.close()
 }
+
+test "session_admit forwards project to match project-only and project+fallback rules" (w : World) {
+  station_sys::set_world(w)
+  let cfg = wire_cfg(wire_profile("acct-fe", "anthropic-api", "") + "," + wire_profile("acct-default", "subscription", ""), "")
+  let (db, owner) = summary_station("admit-project", cfg)
+  sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('acct-fe','{\"state\":\"ok\"}',1),('acct-default','{\"state\":\"ok\"}',1)", []) is Ok(_), "profile statuses")
+  let pick = fn(admit : Option[SessionAdmit], ids : Array[String]) -> Result[String, String] {
+    match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), SCHED_PLACE_T_NOW, "claude", None, Some("w1"), ids, [], false, admit~, serving_first=true) {
+      Ok(p) => Ok(p.id)
+      Err(e) => Err(e)
+    }
+  }
+  // (a) Policy with only a match.project rule restricting pool-fe to apiKey (payg) accounts.
+  let only_proj = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"fe\",\"match\":{\"kind\":[\"chat_placement\"],\"project\":[\"pool-fe\"]},\"tiers\":[{\"name\":\"metered\",\"constraints\":[\"account.billing == 'metered'\"]}]}]}")
+  sched_must(sched_policy_merge(db, "w1", only_proj) is Ok(_), "project-only policy")
+  let no_proj_admit = match session_admit(w, db, owner, None, Some("w1"), "lin@example.com", "claude", None, sched_j("{}")) {
+    Ok(a) => a
+    Err(e) => panic(e)
+  }
+  sched_must(no_proj_admit is None, "without project, project-only rule does not match")
+  let proj_admit = match session_admit(w, db, owner, None, Some("w1"), "lin@example.com", "claude", None, sched_j("{}"), project="pool-fe") {
+    Ok(Some(a)) => Some(a)
+    _ => panic("project-only rule did not match with project=pool-fe")
+  }
+  let p1 = pick(proj_admit, ["acct-default", "acct-fe"])
+  sched_must(p1 == Ok("acct-fe"), "admits only project tier account, got: " + match p1 { Ok(id) => "Ok(" + id + ")"; Err(e) => "Err(" + e + ")" })
+  sched_must(pick(proj_admit, ["acct-default"]) is Err(_), "refuses non-project tier account")
+  // (b) Policy with match.project rule + fallback rule allowing prepaid.
+  let with_fallback = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"fe\",\"match\":{\"kind\":[\"chat_placement\"],\"project\":[\"pool-fe\"]},\"tiers\":[{\"name\":\"metered\",\"constraints\":[\"account.billing == 'metered'\"]}]},{\"id\":\"fallback\",\"match\":{\"kind\":[\"chat_placement\"]},\"tiers\":[{\"name\":\"prepaid\",\"constraints\":[\"account.billing == 'prepaid'\"]}]}]}")
+  sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..with_fallback, epoch: 2L }) is Ok(_), "project+fallback policy")
+  let fb_admit = match session_admit(w, db, owner, None, Some("w1"), "lin@example.com", "claude", None, sched_j("{}"), project="pool-fe") {
+    Ok(Some(a)) => Some(a)
+    _ => panic("project+fallback rule did not match with project=pool-fe")
+  }
+  let p2 = pick(fb_admit, ["acct-default", "acct-fe"])
+  sched_must(p2 == Ok("acct-fe"), "project rule wins over fallback, got: " + match p2 { Ok(id) => "Ok(" + id + ")"; Err(e) => "Err(" + e + ")" })
+  sched_must(pick(fb_admit, ["acct-default"]) is Err(_), "does not fall into fallback tier when project matched")
+  db.close()
+}

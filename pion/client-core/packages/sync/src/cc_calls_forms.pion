@@ -79,9 +79,9 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     Ok(v) => v
     Err(e) => return k(Err(e))
   }
-  // (Slack's tokens are the token form's; the Feishu/WeChat/Telegram/Comma/group paths have none)
+  // (Slack's tokens are the token form's; the Feishu/WeChat/Telegram/Comma/group/plugin paths have none)
   let mut slack = true
-  for p in ["feishu", "weixin", "telegram", "comma", "group"] {
+  for p in ["feishu", "weixin", "telegram", "comma", "group", "plugin"] {
     if view.step.starts_with(p) { slack = false }
   }
   let mut input = base_codec::json_obj([])
@@ -101,9 +101,17 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     Err(e) => return k(Err(e))
   }
   let scan = present::fm_flow_scan(d, self.forms_overview(station))
+  if view.platform == Some("plugin") && (action == "verify" || action == "create") && !self.forms_manages(station) {
+    return k(Err(protocol::CoreError::{ code: "forbidden", message: i18n::tr(lang, "web-pages.connect.plugin.verifyFailed") }))
+  }
   let (name, params) = match present::fm_flow_begin(d, view, scan, pick, station, action, input, verified, lang) {
     Ok(r) => r
     Err(e) => return k(Err(e))
+  }
+  let submitted_secrets = if name == "connect.pluginVerify" || name == "connect.put" {
+    present::fm_plugin_secret_values(d)
+  } else {
+    []
   }
   self.forms_changed()
   let generation = d.generation
@@ -119,7 +127,24 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
       }
     }
   }
-  self.forms_perform_k(name, params, fn(current_account : Bool, answer : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  self.forms_perform_k(name, params, fn(current_account : Bool, raw_answer : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let answer = if name == "connect.pluginVerify" || name == "connect.put" {
+      let fallback = i18n::tr(lang, "web-pages.connect.plugin.verifyFailed")
+      match raw_answer {
+        Err(e) => {
+          let safe = present::fm_plugin_scrub_secrets(submitted_secrets, e.message, fallback)
+          Err(protocol::CoreError::{ ..e, message: safe })
+        }
+        Ok(value) =>
+        if name == "connect.pluginVerify" && base_codec::json_get(value, "ok") is Some(base_codec::Json::Bool(false)) {
+          Ok(scrub_plugin_verify_json(submitted_secrets, value, fallback))
+        } else {
+          raw_answer
+        }
+      }
+    } else {
+      raw_answer
+    }
     if !current_account {
       return k(answer)
     }
@@ -136,7 +161,7 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     }
     let transition = if current { answer } else { Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.token_changed"))) }
     let taken = match self.forms.flows.get(key) {
-      Some(now) => present::fm_flow_finish(now, generation, action, transition, overview=self.forms_overview(station))
+      Some(now) => present::fm_flow_finish(now, generation, action, transition, overview=self.forms_overview(station), lang=lang)
       None => false
     }
     self.forms_flow_finished(station, form)
@@ -331,7 +356,8 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
       if self.forms.flows.get(key).is_none() {
         self.forms.next_generation += 1
         let product = i18n::product_of(self.cloud_origin).name
-        self.forms.flows.set(key, present::fm_flow_new(self.forms.next_generation, patch, product))
+        let id_nonce = base_codec::hex_encode(self.db.shell.random(6))
+        self.forms.flows.set(key, present::fm_flow_new(self.forms.next_generation, patch, product, id_nonce=id_nonce, overview=self.forms_overview(station)))
       }
       let t = self.forms_tokens_of(key)
       present::fm_tokens_edit(t, base_codec::json_obj([]), fn() -> Int { self.forms_next_revision() }, lang)?
@@ -340,7 +366,8 @@ fn ClientCore::call_connect_flow(self : ClientCore, _id : Int64, station : Strin
     }
     "drop" => {
       match self.forms.flows.get(key) {
-        Some(_) => {
+        Some(d) => {
+          present::fm_flow_clear_secrets(d)
           self.forms.flows.remove(key)
           let _ = self.choose_set(station, present::fm_pick_of(form), base_codec::json_obj([("clear", base_codec::json_bool(true))]))
         }

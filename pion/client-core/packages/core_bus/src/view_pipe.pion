@@ -7,6 +7,7 @@
 // makes a view keeps them out. One that is kept has nothing of a
 // login's or a secret (`KeptValues`); the forms carry what a person types, and are never kept (`topic_policy.pion`).
 
+import "base_codec"
 import "json"
 
 /// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub, and the `null` of a `connect`, a
@@ -23,7 +24,8 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "adbShare" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "vaults" || name == "lock" || name == "plugins" || name == "plugin"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "voiceSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "adbShare" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "linkPreview" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "draft" || name == "vaults" || name == "lock" || name == "plugins" || name == "plugin" || name == "way" || name == "resources" || name == "net" ||
+  name == "machineLogins" || name == "machineLogin" || name == "machineLoginScreen" || name == "loginSessions" || name == "stationSearch" || name == "letters" || name == "session" || name == "sessions" || name == "jobs" || name == "link" || name == "thread" || name == "screens" || name == "memory" || name == "stationResources" || name == "workspace"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -64,7 +66,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Doing(v) => ("doing", json::to_string(v))
     TypedView::Downloads(v) => ("downloads", json::to_string(v))
     TypedView::DriveTransfers(v) => ("driveTransfers", strip_null_fields(json::to_string(v)))
-    TypedView::ConnectFlow(v) => ("connectFlow", json::to_string(v))
+    TypedView::ConnectFlow(v) => ("connectFlow", if v.plugin is None { omit_root_null_key(json::to_string(v), "plugin") } else { json::to_string(v) })
     TypedView::ProfileFlow(v) => ("profileFlow", json::to_string(v))
     TypedView::SlackTokens(v) => ("slackTokens", json::to_string(v))
     TypedView::AgentEnvForm(v) => ("agentEnvForm", json::to_string(v))
@@ -104,6 +106,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::AgentRates(v) => ("agentRates", json::to_string(v))
     TypedView::Releases(v) => ("releases", json::to_string(v))
     TypedView::SttSession(v) => ("sttSession", strip_null_fields(json::to_string(v)))
+    TypedView::VoiceSession(v) => ("voiceSession", strip_null_fields(json::to_string(v)))
     TypedView::ChatSubchats(v) => ("chatSubchats", strip_null_fields(json::to_string(v)))
     TypedView::TerminalCard(v) => ("terminalCard", json::to_string(v))
     TypedView::AdbCard(v) => ("adbCard", json::to_string(v))
@@ -149,6 +152,26 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Lock(v) => ("lock", strip_null_fields(json::to_string(v)))
     TypedView::Plugins(v) => ("plugins", strip_null_fields(json::to_string(v)))
     TypedView::Plugin(v) => ("plugin", strip_null_fields(json::to_string(v)))
+    TypedView::Way(v) => ("way", json::to_string(v))
+    TypedView::Draft(v) => ("draft", strip_null_fields(json::to_string(v)))
+    TypedView::LinkPreview(v) => ("linkPreview", strip_null_fields(json::to_string(v)))
+    TypedView::Resources(v) => ("resources", json::to_string(v))
+    TypedView::Net(v) => ("net", json::to_string(v))
+    TypedView::MachineLogins(v) => ("machineLogins", json::to_string(v))
+    TypedView::MachineLogin(v) => ("machineLogin", json::to_string(v))
+    TypedView::MachineLoginScreen(v) => ("machineLoginScreen", json::to_string(v))
+    TypedView::LoginSessions(v) => ("loginSessions", json::to_string(v))
+    TypedView::StationSearch(v) => ("stationSearch", json::to_string(v))
+    TypedView::Letters(v) => ("letters", json::to_string(v))
+    TypedView::Session(v) => ("session", strip_null_fields(json::to_string(typed_session_detail_strip_pv(v))))
+    TypedView::Sessions(v) => ("sessions", strip_null_fields(json::to_string(v)))
+    TypedView::Jobs(v) => ("jobs", strip_null_fields(json::to_string(v)))
+    TypedView::Link(v) => ("link", strip_null_fields(json::to_string(v)))
+    TypedView::Thread(v) => ("thread", strip_null_fields(json::to_string(typed_chat_thread_strip_pv(v))))
+    TypedView::Screens(v) => ("screens", screens_view_to_json(v))
+    TypedView::Memory(v) => ("memory", memory_view_to_json(v))
+    TypedView::StationResources(v) => ("stationResources", json::to_string(v))
+    TypedView::Workspace(v) => ("workspace", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -275,6 +298,15 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
         Some(TypedView::SttSession(v))
       } else {
         unread("sttSession: invalid segment")
+        None
+      }
+      _ => None
+    }
+    "voiceSession" => match read_as_norm(text, fn(v : TypedVoiceSessionView) -> TypedView { TypedView::VoiceSession(v) }, unread) {
+      Some(TypedView::VoiceSession(v)) => if typed_voice_session_valid(v) {
+        Some(TypedView::VoiceSession(v))
+      } else {
+        unread("voiceSession: invalid field")
         None
       }
       _ => None
@@ -438,8 +470,211 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
       }
       _ => None
     }
+    "way" => read_as(text, fn(v : TypedWayView) -> TypedView { TypedView::Way(v) }, unread)
+    "draft" => match read_as_norm(text, fn(v : TypedDraftView) -> TypedView { TypedView::Draft(v) }, unread) {
+      Some(TypedView::Draft(v)) => if typed_draft_valid(v) {
+        Some(TypedView::Draft(v))
+      } else {
+        unread("draft: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "linkPreview" => match read_as_norm(text, fn(v : TypedLinkPreviewView) -> TypedView { TypedView::LinkPreview(v) }, unread) {
+      Some(TypedView::LinkPreview(v)) => if typed_link_preview_valid(v) {
+        Some(TypedView::LinkPreview(v))
+      } else {
+        unread("linkPreview: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "resources" => match read_as(text, fn(v : TypedResourcesView) -> TypedView { TypedView::Resources(v) }, unread) {
+      Some(TypedView::Resources(v)) => if typed_resources_valid(v) {
+        Some(TypedView::Resources(v))
+      } else {
+        unread("resources: non-finite number")
+        None
+      }
+      _ => None
+    }
+    "net" => match read_as(text, fn(v : TypedNetView) -> TypedView { TypedView::Net(v) }, unread) {
+      Some(TypedView::Net(v)) => if typed_net_valid(v) {
+        Some(TypedView::Net(v))
+      } else {
+        unread("net: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "machineLogins" => match read_as_norm(text, fn(v : TypedMachineLoginsView) -> TypedView { TypedView::MachineLogins(v) }, unread) {
+      Some(TypedView::MachineLogins(v)) => if typed_machine_logins_valid(v) {
+        Some(TypedView::MachineLogins(v))
+      } else {
+        unread("machineLogins: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "machineLogin" => match read_as(text, fn(v : TypedMachineLoginShown) -> TypedView { TypedView::MachineLogin(v) }, unread) {
+      Some(TypedView::MachineLogin(v)) => if typed_machine_login_valid(v) {
+        Some(TypedView::MachineLogin(v))
+      } else {
+        unread("machineLogin: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "machineLoginScreen" => match read_as(text, fn(v : TypedMachineLoginScreenView) -> TypedView { TypedView::MachineLoginScreen(v) }, unread) {
+      Some(TypedView::MachineLoginScreen(v)) => if typed_machine_login_screen_valid(v) {
+        Some(TypedView::MachineLoginScreen(v))
+      } else {
+        unread("machineLoginScreen: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "loginSessions" => match read_as(text, fn(v : TypedLoginSessionsView) -> TypedView { TypedView::LoginSessions(v) }, unread) {
+      Some(TypedView::LoginSessions(v)) => if typed_login_sessions_valid(v) {
+        Some(TypedView::LoginSessions(v))
+      } else {
+        unread("loginSessions: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "stationSearch" => match read_as(text, fn(v : TypedStationSearchView) -> TypedView { TypedView::StationSearch(v) }, unread) {
+      Some(TypedView::StationSearch(v)) => if typed_station_search_valid(v) {
+        Some(TypedView::StationSearch(v))
+      } else {
+        unread("stationSearch: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "letters" => match read_as(text, fn(v : TypedLettersView) -> TypedView { TypedView::Letters(v) }, unread) {
+      Some(TypedView::Letters(v)) => if typed_letters_valid(v) {
+        Some(TypedView::Letters(v))
+      } else {
+        unread("letters: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "session" => match read_as_norm(text, fn(v : TypedSessionDetailView) -> TypedView { TypedView::Session(v) }, unread) {
+      Some(TypedView::Session(v)) => if typed_session_detail_valid(v) {
+        Some(TypedView::Session(typed_session_detail_strip_pv(v)))
+      } else {
+        unread("session: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "sessions" => match read_as_norm(text, fn(v : TypedSessionsView) -> TypedView { TypedView::Sessions(v) }, unread) {
+      Some(TypedView::Sessions(v)) => if typed_sessions_valid(v) {
+        Some(TypedView::Sessions(v))
+      } else {
+        unread("sessions: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "jobs" => match read_as_norm(text, fn(v : TypedJobsView) -> TypedView { TypedView::Jobs(v) }, unread) {
+      Some(TypedView::Jobs(v)) => if typed_jobs_valid(v) {
+        Some(TypedView::Jobs(v))
+      } else {
+        unread("jobs: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "link" => read_as(text, fn(v : TypedLink) -> TypedView { TypedView::Link(v) }, unread)
+    "thread" => match read_as_norm(text, fn(v : TypedChatThread) -> TypedView { TypedView::Thread(v) }, unread) {
+      Some(TypedView::Thread(v)) => if typed_chat_thread_valid(v) {
+        Some(TypedView::Thread(typed_chat_thread_strip_pv(v)))
+      } else {
+        unread("thread: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "screens" => match read_as_norm(text, fn(v : TypedScreensView) -> TypedView { TypedView::Screens(v) }, unread) {
+      Some(TypedView::Screens(v)) => if typed_screens_valid(v) {
+        Some(TypedView::Screens(v))
+      } else {
+        unread("screens: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "memory" => match read_as_norm(text, fn(v : TypedStationMemory) -> TypedView { TypedView::Memory(v) }, unread) {
+      Some(TypedView::Memory(v)) => if typed_memory_valid(v) {
+        Some(TypedView::Memory(v))
+      } else {
+        unread("memory: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "stationResources" => match read_as(text, fn(v : TypedStationResourcesView) -> TypedView { TypedView::StationResources(v) }, unread) {
+      Some(TypedView::StationResources(v)) => if typed_station_resources_valid(v) {
+        Some(TypedView::StationResources(v))
+      } else {
+        unread("stationResources: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "workspace" => read_as(text, fn(v : TypedWorkspaceView) -> TypedView { TypedView::Workspace(v) }, unread)
     _ => None
   }
+}
+
+/// Omits a single literal `null` field named `target` at root level while preserving every other byte verbatim.
+fn omit_root_null_key(raw : String, target : String) -> String {
+  let n = raw.length()
+  let mut p = jc_ws(raw, 0, n)
+  if p >= n || raw.code_unit_at(p) != 123 { return raw }
+  p = jc_ws(raw, p + 1, n)
+  let sb = StringBuilder::new()
+  sb.write_char('{')
+  let mut wrote = false
+  let mut removed = false
+  while p < n {
+    if raw.code_unit_at(p) == 125 {
+      sb.write_char('}')
+      return if removed { sb.to_string() } else { raw }
+    }
+    let ks = p
+    let (ke, esc) = jc_str(raw, p, n)
+    if ke < 0 { return raw }
+    let colon = jc_ws(raw, ke, n)
+    if colon >= n || raw.code_unit_at(colon) != 58 { return raw }
+    let vs = jc_ws(raw, colon + 1, n)
+    if vs >= n { return raw }
+    let is_target = !esc && ke - ks == target.length() + 2 && raw.slice(ks + 1, ke - 1) == target
+    let is_null = jc_lit(raw, vs, n, "null")
+    let dummy = StringBuilder::new()
+    let ve = if is_target && is_null { vs + 4 } else { jc_emit(raw, vs, n, dummy, 1, false, [], [], false, false) }
+    if ve < 0 { return raw }
+    if is_target && is_null {
+      removed = true
+    } else {
+      if wrote { sb.write_char(',') }
+      wrote = true
+      sb.write_substring(raw, ks, ve)
+    }
+    p = jc_ws(raw, ve, n)
+    if p >= n { return raw }
+    let sep = raw.code_unit_at(p)
+    if sep == 125 {
+      sb.write_char('}')
+      return if removed { sb.to_string() } else { raw }
+    }
+    if sep != 44 { return raw }
+    p = jc_ws(raw, p + 1, n)
+  }
+  raw
 }
 
 fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {

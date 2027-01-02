@@ -8,7 +8,8 @@ import "settings"
 // (pages before them, being read), "history-older-failed" (their read failed: why, at its top), "history-details", the chat
 // with a sheet open over it: "chat-info", "chat-info-bare" (the chat's sheet with nothing in its thread, its station's
 // screen an agent drives and its browser), "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-unsaid" (an agent's card that knows
-// no figure of it, as a station from before tells none of an agent at rest), "chat-peek" (its station's card), "chat-jobs",
+// no figure of it, as a station from before tells none of an agent at rest), "chat-agent-first" (one at its first turn,
+// every row of its card there), "chat-peek" (its station's card), "chat-jobs",
 // "chat-job"; "chat-letters-many" (their sheet, more chats written with than it holds at its share: its list
 // scrolling in it); "chat-letters-info" (the chat's sheet with its row for what its agents and other chats' wrote each
 // other), "chat-letters" (their sheet: the chats written with), "chat-letters-open" (one of them opened); the wide
@@ -37,7 +38,7 @@ import "settings"
 pub fn decide_mode(mode : String) -> Bool {
   [
     "history", "history-reading", "history-failed", "history-older", "history-older-failed", "history-details",
-    "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-move", "chat-handoff-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-context", "chat-agent-compacted", "chat-agent-compacted-amber", "chat-agent-compacted-red", "chat-peek", "chat-peek-console-only", "chat-peek-console-machine", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
+    "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-first", "chat-agent-context", "chat-agent-compacted", "chat-agent-compacted-amber", "chat-agent-compacted-red", "chat-peek", "chat-peek-console-only", "chat-peek-console-machine", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
     "chat-letters-info", "chat-letters", "chat-letters-many", "chat-letters-open", "chat-letters-pop", "chat-letters-side", "chat-jobs-pop",
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
     "chat-jobs-unified-side", "chat-jobs-unified", "chat-job-remote", "settings-jobs-unified", "home-foot-unified",
@@ -118,6 +119,7 @@ pub fn fix_agent_working(chat : codec::Json) -> codec::Json {
             session.set("agentText", codec::Json::String("Gemini 4 Neon · high"))
             session.set("model", codec::Json::String("gemini-4-neon"))
             session.set("modelName", codec::Json::String("Gemini 4 Neon"))
+            session.set("modelShort", codec::Json::String("Neon"))
             session.set("effort", codec::Json::String("high"))
             session.set("tone", codec::Json::String("amber"))
             session.set("statusText", codec::Json::String("等待：Wave 8+9+10 终极 6 端全量集成验收与 ViewBlock 实测加速比基准"))
@@ -131,6 +133,36 @@ pub fn fix_agent_working(chat : codec::Json) -> codec::Json {
     }
     other => other
   }
+}
+
+///|
+/// Its agent at its first turn (`chat-agent-first`): on an account with a tier whose allowance is one pool of two
+/// windows, in a directory of its own, none of its turns over yet.
+pub fn fix_agent_first(chat : codec::Json) -> codec::Json {
+  guard chat is codec::Json::Object(m) else { return chat }
+  let o = m.copy()
+  o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(chat), "agents"), fn(a) {
+    guard a is codec::Json::Object(am) && settings::field(Some(a), "session") is Some(codec::Json::Object(sm)) else { return a }
+    let session = sm.copy()
+    for f in [
+      ("runtime", settings::str("agy")), ("maker", settings::obj([("id", settings::str("google")), ("name", settings::str("Google"))])),
+      ("agentText", settings::str("Gemini 4 Neon · low")), ("model", settings::str("gemini-4-neon")), ("modelName", settings::str("Gemini 4 Neon")), ("modelShort", settings::str("Neon")),
+      ("effort", settings::str("low")), ("tone", settings::str("amber")), ("statusText", settings::str("进行中")), ("process", settings::str("running")),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("22s"))]))])),
+      ("workspace", settings::str(fix_work)),
+    ] { session.set(f.0, f.1) }
+    let window = fn(label : String, mark : String, left : Double) {
+      settings::obj([("label", settings::str(label)), ("mark", settings::str(mark)), ("scope", settings::str("gemini")), ("left", codec::Json::Number(left, Option::None)), ("level", settings::str("ok")), ("refills", settings::str("3 小时后刷新"))])
+    }
+    let quota = settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([window("5 小时 · Gemini", "Gemini 5H", 100.0), window("每周 · Gemini", "Gemini W", 79.0)]))])
+    let ao = am.copy()
+    for f in [
+      ("status", settings::str("running")), ("badge", settings::str("run")), ("session", codec::Json::Object(session)), ("jobs", codec::Json::Array([])), ("turns", codec::Json::Array([])),
+      ("account", settings::obj([("name", settings::str("lin.work2027@example.com")), ("planText", settings::str("Ultra 20x")), ("quota", quota)])),
+    ] { ao.set(f.0, f.1) }
+    codec::Json::Object(ao)
+  })))
+  codec::Json::Object(o)
 }
 
 ///|
@@ -209,6 +241,8 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
         Some(collections::opt_map(base, fn(b) { with_working(fix_detailed_chat(b)) }))
       } else if session == "s-c1" && f.mode == "chat-agent-working" {
         Some(collections::opt_map(base, fn(b) { fix_agent_working(fix_detailed_chat(b)) }))
+      } else if session == "s-c1" && f.mode == "chat-agent-first" {
+        Some(collections::opt_map(base, fn(b) { with_chat_screens(fix_agent_first(fix_context_actions(fix_detailed_chat(b))), false) }))
       } else if session == "s-c1" {
         Some(collections::opt_map(base, fix_detailed_chat))
       } else {
@@ -278,8 +312,12 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     }
     "agentCard" if f.mode == "chat-agent-unsaid" =>
     Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k3")), ("text", codec::Json::String("改了 src/ui/list.mbt"))]))])), ("attention", codec::Json::Array([]))]))),)
+    "agentCard" if f.mode == "chat-agent-first" => {
+      let line = fn(key : String, text : String) { settings::obj([("key", settings::str(key)), ("text", settings::str(text))]) }
+      Some(Some(settings::obj([("now", line("requesting", "请求中")), ("latest", codec::Json::Array([line("k1", "读取对话"), line("k2", "读取 output.txt"), settings::obj([("key", settings::str("now")), ("text", settings::str("请求中")), ("now", codec::Json::True)])])), ("attention", codec::Json::Array([]))])),)
+    }
     "agentCard" if f.mode == "chat-agent-working" =>
-    Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4050000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("64%")), ("level", codec::Json::String("ok"))]))), ("jobs", codec::Json::String("服务在线：web · 在盯着：CI")), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("编辑 ledger.md"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("Waiting for final 6-platform integration verification"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k3")), ("text", codec::Json::String("处理中")), ("now", codec::Json::True)]))])), ("attention", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("磁盘剩 84 GB"))]))]))]))),)
+    Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4050000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("64%")), ("level", codec::Json::String("ok"))]))), ("jobs", codec::Json::String("服务在线：web · 在盯着：CI")), ("now", settings::obj([("key", settings::str("busy")), ("text", settings::str("处理中"))])), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("编辑 ledger.md"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("Waiting for final 6-platform integration verification"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("now")), ("text", codec::Json::String("处理中")), ("now", codec::Json::True)]))])), ("attention", codec::Json::Array([]))]))),)
     "agentCard" =>
     Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4050000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("64%")), ("level", codec::Json::String("ok"))]))), ("jobs", codec::Json::String("服务在线：web · 在盯着：CI")), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k3")), ("text", codec::Json::String("改了 src/ui/list.mbt"))]))])), ("attention", codec::Json::Array([]))]))),)
     // (a whole `Host`: a page reads it as its struct)
@@ -295,7 +333,7 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
       Some(Some(fix_chat_jobs_many()))
     } else if f.mode == "chat-jobs-task-side" {
       Some(Some(fix_chat_jobs_task()))
-    } else if f.mode.starts_with("chat-jobs") || f.mode == "chat-job" || f.mode == "chat-agent" || f.mode == "chat-agent-move" || f.mode == "chat-agent-working" {
+    } else if f.mode.starts_with("chat-jobs") || f.mode == "chat-job" || f.mode == "chat-agent" || f.mode == "chat-agent-working" {
       Some(Some(fix_chat_jobs()))
     } else {
       Option::None

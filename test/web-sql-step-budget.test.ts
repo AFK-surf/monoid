@@ -25,7 +25,7 @@ test("a step over its steps is stopped inside, rolled back whole and said out by
     const out = sql.endStep(true);
     assert.ok("preempted" in out);
     assert.equal(out.preempted.by, "steps");
-    assert.equal(out.preempted.steps, 4000);
+    assert.equal(out.preempted.steps, 3050);
     assert.equal(kept(sql), 0);
   } finally {
     sql.close();
@@ -58,7 +58,7 @@ test("a step's steps add up over its statements, and a step within its budget sa
     assert.equal(sql.all(count(5000)).length, 1);
     assert.throws(() => sql.all(count(5000)));
     const out = sql.endStep(true);
-    assert.ok("preempted" in out && out.preempted.steps === 101_000);
+    assert.ok("preempted" in out && out.preempted.steps === 100_050);
 
     assert.deepEqual(sql.beginStep({ steps: 200_000 }), { done: null });
     assert.equal(sql.run("INSERT INTO t VALUES (1)"), 1);

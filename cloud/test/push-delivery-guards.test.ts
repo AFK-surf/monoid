@@ -8,10 +8,12 @@ import esbuild from "esbuild";
 import { exportPKCS8, generateKeyPair } from "jose";
 import type { PushDevice, PushRegistration } from "../src/directory/types.ts";
 import type { Env } from "../src/env.ts";
+import type { PushHooks, PushNotifyOutcome } from "../src/push.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 
 interface PushBundle {
-  stationNotify: (request: Request, env: Env) => Promise<Response>;
+  stationNotify: (request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">, hooks?: PushHooks) => Promise<Response>;
+  pushStationMissedSchedule: (env: Env, station: string, dueGen: number, stillCurrent: () => boolean, hooks?: PushHooks) => Promise<"sent" | "stale" | "skipped">;
 }
 
 let cachedPushBundle: Promise<PushBundle> | null = null;
@@ -51,7 +53,7 @@ function loadPushBundle(): Promise<PushBundle> {
       };
       const built = await esbuild.build({
         stdin: {
-          contents: 'export { stationNotify } from "./push.ts";',
+          contents: 'export { pushStationMissedSchedule, stationNotify } from "./push.ts";',
           resolveDir: cloudSrc,
           loader: "ts",
         },
@@ -334,4 +336,202 @@ test("stationNotify handles repeated gone responses for one device in a single b
   assert.equal(second.status, 200);
   assert.deepEqual(await second.json(), { sent: 0 });
   assert.equal(apnsCalls, 3, "gone device must have been dropped on the first batch");
+});
+
+test("stationNotify without hooks logs each service's failures; with them, onDeliveryFailed and onNotifyDone are told instead", async (t) => {
+  const { apns } = await makePushCreds();
+  const origin = "https://app.still.fail";
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const stationId = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const sign = async (msg: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, encoder.encode(msg)));
+  const okToken = "a1".repeat(32);
+  const failingToken = "b2".repeat(32);
+  const device = (id: string, token: string): PushRegistration => ({ id, lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token, sandbox: false });
+  const env = {
+    PUBLIC_ORIGIN: origin,
+    APNS_KEY: apns,
+    DIRECTORY: {
+      getByName: () => ({
+        pushTargets: async () => ({ workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", devices: { "alice@example.test": [device("01ARZ3NDEKTSV4RRFFQ69G5FB1", okToken), device("01ARZ3NDEKTSV4RRFFQ69G5FB2", failingToken)] } }),
+        advanceActivities: async () => [],
+        dropPush: async () => {},
+        pushApps: async () => {},
+      }),
+    },
+    STATIONS: { getByName: () => ({ isStation: async () => true }) },
+    ACCOUNTS: { getByName: () => ({ activePresence: async () => [] }) },
+  } as unknown as Env;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith(`/${okToken}`)) return new Response("", { status: 200 });
+    if (url.endsWith(`/${failingToken}`)) return new Response(JSON.stringify({ reason: "InternalServerError" }), { status: 500 });
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  const origWarn = console.warn;
+  const warned: string[] = [];
+  console.warn = (...args: unknown[]) => void warned.push(args.map(String).join(" "));
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    console.warn = origWarn;
+  });
+  const notifyRequest = async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const body = JSON.stringify({ workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", notices: [{ to: ["alice@example.test"], kind: "done", session: "c-1", title: "T", text: "one", at: ts * 1000 }] });
+    const digest = hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
+    return new Request(`${origin}/v1/stations/notify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stillfail-station": stationId, "x-stillfail-ts": String(ts), "x-stillfail-signature": await sign(`stillfail-station-notify-v1:${origin}:${stationId}:${ts}:${digest}`) },
+      body,
+    });
+  };
+  const { stationNotify } = await loadPushBundle();
+
+  const plain = await stationNotify(await notifyRequest(), env);
+  assert.deepEqual([plain.status, await plain.json()], [200, { sent: 1 }]);
+  const failedLines = warned.filter((line) => line.startsWith("push delivery failed:"));
+  assert.equal(failedLines.length, 1);
+  assert.deepEqual(JSON.parse(failedLines[0]!.slice("push delivery failed:".length)), { provider: "apns", status: 500, error: "InternalServerError", count: 1 });
+
+  warned.length = 0;
+  const failures: unknown[] = [];
+  const outcomes: PushNotifyOutcome[] = [];
+  const hooked = await stationNotify(await notifyRequest(), env, undefined, {
+    onDeliveryFailed: async (list) => void failures.push(list),
+    onNotifyDone: async (outcome, response) => {
+      outcomes.push(outcome);
+      assert.deepEqual(await response.clone().json(), { sent: 1 });
+      return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), "x-told": "yes" } });
+    },
+  });
+  assert.deepEqual([hooked.status, hooked.headers.get("x-told"), await hooked.json()], [200, "yes", { sent: 1 }]);
+  assert.deepEqual(warned.filter((line) => line.startsWith("push delivery failed:")), []);
+  assert.deepEqual(failures, [[{ provider: "apns", status: 500, error: "InternalServerError", count: 1 }]]);
+  assert.equal(outcomes.length, 1);
+  const [outcome] = outcomes;
+  assert.deepEqual({ ...outcome!, startedAt: 0, endedAt: 0, counts: {} }, { startedAt: 0, endedAt: 0, notices: 1, dismiss: 0, sent: 1, failed: 1, presenceTimedOut: false, counts: {} });
+  assert.ok(outcome!.endedAt >= outcome!.startedAt);
+  assert.equal(outcome!.counts["stillfail.push.apns_failed"], 1);
+  assert.equal(outcome!.counts["stillfail.push.sent"], 1);
+});
+
+test("stationNotify shows a device the words redactDevice gives instead of the notice, and without the hook the notice to every device", async (t) => {
+  const { apns } = await makePushCreds();
+  const origin = "https://app.still.fail";
+  const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const stationId = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const sign = async (msg: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, encoder.encode(msg)));
+  const plainToken = "c3".repeat(32);
+  const markedToken = "d4".repeat(32);
+  const plain: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FC1", lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token: plainToken, sandbox: false };
+  // (a field a downstream Directory keeps beside a registration: it changes nothing here without the hook)
+  const marked: PushRegistration & { redacted?: true } = { ...plain, id: "01ARZ3NDEKTSV4RRFFQ69G5FC2", sid: "s_2", token: markedToken, redacted: true };
+  const env = {
+    PUBLIC_ORIGIN: origin,
+    APNS_KEY: apns,
+    DIRECTORY: {
+      getByName: () => ({
+        pushTargets: async () => ({ workspace, devices: { "alice@example.test": [plain, marked] } }),
+        advanceActivities: async () => [],
+        dropPush: async () => {},
+        pushApps: async () => {},
+      }),
+    },
+    STATIONS: { getByName: () => ({ isStation: async () => true }) },
+    ACCOUNTS: { getByName: () => ({ activePresence: async () => [] }) },
+  } as unknown as Env;
+  const pushed = new Map<string, string>();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const token = url.split("/").pop()!;
+    if (token !== plainToken && token !== markedToken) throw new Error(`unexpected fetch: ${url}`);
+    pushed.set(token, String(init?.body ?? ""));
+    return new Response("", { status: 200 });
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+  const notifyRequest = async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const body = JSON.stringify({ workspace, notices: [{ to: ["alice@example.test"], kind: "done", session: "c-1", title: "Secret chat", text: "secret words", at: ts * 1000 }] });
+    const digest = hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
+    return new Request(`${origin}/v1/stations/notify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stillfail-station": stationId, "x-stillfail-ts": String(ts), "x-stillfail-signature": await sign(`stillfail-station-notify-v1:${origin}:${stationId}:${ts}:${digest}`) },
+      body,
+    });
+  };
+  const { stationNotify } = await loadPushBundle();
+
+  // No hook: every device is shown the notice, the one a downstream cloud marked too.
+  assert.deepEqual(await (await stationNotify(await notifyRequest(), env)).json(), { sent: 2 });
+  assert.match(pushed.get(plainToken)!, /secret words/);
+  assert.match(pushed.get(markedToken)!, /secret words/);
+
+  // The hook decides for every device: its words for the one it names (no chat words, opening the workspace), the
+  // notice for the others, the device marked too.
+  pushed.clear();
+  const asked: string[] = [];
+  const hooks: PushHooks = {
+    redactDevice: (device) => {
+      asked.push(device.id);
+      return device.id === plain.id ? { title: "Sign in to Acme", body: "Acme asks you to sign in again" } : null;
+    },
+  };
+  assert.deepEqual(await (await stationNotify(await notifyRequest(), env, undefined, hooks)).json(), { sent: 2 });
+  assert.deepEqual(asked.sort(), [plain.id, marked.id].sort());
+  const redacted = pushed.get(plainToken)!;
+  assert.match(redacted, /Sign in to Acme/);
+  assert.match(redacted, /Acme asks you to sign in again/);
+  assert.doesNotMatch(redacted, /secret/i);
+  assert.match(redacted, new RegExp(`/w/${workspace}`));
+  assert.match(pushed.get(markedToken)!, /secret words/);
+});
+
+test("a missed schedule's push shows a device the words redactDevice gives instead of the station's", async (t) => {
+  const { apns } = await makePushCreds();
+  const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const plainToken = "e5".repeat(32);
+  const markedToken = "f6".repeat(32);
+  const plain: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FC3", lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token: plainToken, sandbox: false };
+  const marked: PushRegistration = { ...plain, id: "01ARZ3NDEKTSV4RRFFQ69G5FC4", sid: "s_2", token: markedToken };
+  const env = {
+    PUBLIC_ORIGIN: "https://app.still.fail",
+    APNS_KEY: apns,
+    DIRECTORY: {
+      getByName: () => ({
+        pushTargets: async () => ({ workspace, stationName: "Build box", managers: [plain, marked] }),
+        dropPush: async () => {},
+        pushApps: async () => {},
+      }),
+    },
+  } as unknown as Env;
+  const pushed = new Map<string, string>();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    pushed.set(url.split("/").pop()!, String(init?.body ?? ""));
+    return new Response("", { status: 200 });
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+  const { pushStationMissedSchedule } = await loadPushBundle();
+  const asked: string[] = [];
+  const hooks: PushHooks = {
+    redactDevice: (device) => {
+      asked.push(device.id);
+      return device.id === marked.id ? { title: "Sign in to Acme", body: "Acme asks you to sign in again" } : null;
+    },
+  };
+  assert.equal(await pushStationMissedSchedule(env, "a".repeat(64), 1, () => true, hooks), "sent");
+  assert.deepEqual(asked.sort(), [plain.id, marked.id].sort());
+  assert.match(pushed.get(plainToken)!, /Build box/);
+  const redacted = pushed.get(markedToken)!;
+  assert.match(redacted, /Sign in to Acme/);
+  assert.match(redacted, /Acme asks you to sign in again/);
+  assert.doesNotMatch(redacted, /Build box/);
+  assert.match(redacted, new RegExp(`/w/${workspace}`));
 });

@@ -282,10 +282,12 @@ test "search_http_query_json forwards typist and again only when set" {
     limit: 5,
     offset: 0,
     archived: Some(false),
+    subchats: Some(false),
     typist: "dev-1",
     again: true,
     typing_seq: 0,
   })
+  debug_assert(both.contains("\"subchats\":false"), "subchats forwarded: " + both)
   debug_assert(both.contains("\"typist\":\"dev-1\""), "typist forwarded: " + both)
   debug_assert(both.contains("\"again\":true"), "again forwarded: " + both)
   let plain = search_http_query_json(AdminSearchReq::{
@@ -296,10 +298,12 @@ test "search_http_query_json forwards typist and again only when set" {
     limit: 5,
     offset: 0,
     archived: None,
+    subchats: None,
     typist: "",
     again: false,
     typing_seq: 0,
   })
+  debug_assert(!plain.contains("\"subchats\""), "none subchats omitted: " + plain)
   debug_assert(!plain.contains("\"typist\""), "empty typist omitted: " + plain)
   debug_assert(!plain.contains("\"again\""), "false again omitted: " + plain)
   let typist_only = search_http_query_json(AdminSearchReq::{
@@ -310,6 +314,7 @@ test "search_http_query_json forwards typist and again only when set" {
     limit: 5,
     offset: 0,
     archived: None,
+    subchats: None,
     typist: "dev-2",
     again: false,
     typing_seq: 0,
@@ -323,6 +328,7 @@ test "search_http_query_json forwards typist and again only when set" {
     limit: 5,
     offset: 0,
     archived: None,
+    subchats: None,
     typist: "",
     again: true,
     typing_seq: 0,
@@ -364,6 +370,7 @@ test "execute_search_http delegates file again=true through run_local_search wit
       limit: 5,
       offset: 0,
       archived: None,
+      subchats: None,
       typist: "alice",
       again: false,
       typing_seq: 0,
@@ -388,6 +395,7 @@ test "execute_search_http delegates file again=true through run_local_search wit
       limit: 5,
       offset: 0,
       archived: None,
+      subchats: None,
       typist: "alice",
       again: true,
       typing_seq: 0,
@@ -414,6 +422,7 @@ test "execute_search_http delegates file again=true through run_local_search wit
       limit: 5,
       offset: 5,
       archived: None,
+      subchats: None,
       typist: "alice",
       again: true,
       typing_seq: 0,
@@ -439,6 +448,7 @@ test "execute_search_http delegates file again=true through run_local_search wit
         limit: 5,
         offset: 0,
         archived: None,
+        subchats: None,
         typist: "alice",
         again: true,
         typing_seq: 0,

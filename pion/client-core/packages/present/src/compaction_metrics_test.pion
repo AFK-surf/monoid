@@ -174,17 +174,14 @@ test "agent_card preserves account attention kind and detail through TypedAgentC
   let raw = session_state::raw_session(base_codec::json_obj([("key", base_codec::json_str("chat:c1")), ("profile", base_codec::json_str("p-off"))]))
   let card = agent_card(card_agent(overview, raw, zh), base_codec::json_obj([]), [], "zh", 0.0)
   let att = card.attention.items
-  if att.length() != 2 {
-    panic("expected account and disk attention notes")
+  if att.length() != 1 {
+    panic("expected the account's attention note alone, its station's disk left to its station's card")
   }
   if att[0].kind != Some("account") || att[0].level != "red" {
     panic("expected red account attention note")
   }
   if att[0].text != "「lin@example.com」检查失败" || att[0].more != Some(detail) {
     panic("expected failed check text and detail in TypedAgentCardNote")
-  }
-  if att[1].kind != Some("disk") || att[1].level != "amber" || att[1].more.is_some() {
-    panic("expected amber disk note without more")
   }
   let bare_raw = session_state::raw_session(base_codec::json_obj([("key", base_codec::json_str("chat:c2")), ("profile", base_codec::json_str("p-bare"))]))
   let bare_overview = base_codec::json_obj([

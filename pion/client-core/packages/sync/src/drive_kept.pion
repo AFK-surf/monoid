@@ -94,7 +94,7 @@ pub let KEPT_SAVED_AT : String = "SELECT at FROM saved WHERE id = ?"
 pub let KEPT_SAVED_TYPE : String = "SELECT type FROM saved WHERE id = ?"
 pub let KEPT_SAVED_PUT : String = store::sql_guarded_upsert("saved", ["id"], ["at", "size", "type", "mtime"])
 pub let KEPT_DOWNLOADS : String = "SELECT json FROM download ORDER BY rowid"
-pub let KEPT_DOWNLOAD_PUT : String = "INSERT OR REPLACE INTO download (id, json) VALUES (?, ?)"
+pub let KEPT_DOWNLOAD_PUT : String = store::sql_guarded_upsert("download", ["id"], ["json"])
 pub let KEPT_DOWNLOAD_DROP : String = "DELETE FROM download WHERE id = ?"
 pub let KEPT_UPLOAD_PUT : String = store::sql_guarded_upsert("upload", ["id"], ["json", "at"])
 pub let KEPT_UPLOAD_OF : String = "SELECT json FROM upload WHERE id = ?"

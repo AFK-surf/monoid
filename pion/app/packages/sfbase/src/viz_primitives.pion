@@ -197,6 +197,17 @@ fn viz_render_segmented(
   }
   let def_id = viz_json_str(obj, "value", ids[0])
   let sig = viz_state_sig(store, key, codec::Json::String(def_id))
+  if collections::ordered_map_contains_mapkey(obj, "value") && store.chat_slot is Some(_) {
+    let prev_tree = collections::ordered_map_get_mapkey(store.chat_ui.seg_tree_vals, key)
+    let tree_changed = match prev_tree {
+      Some(pv) => pv != def_id
+      Option::None => false
+    }
+    store.chat_ui.seg_tree_vals.set(key, def_id)
+    if tree_changed && viz_json_val_str(sig.untracked()) != def_id {
+      sig.set(codec::Json::String(def_id))
+    }
+  }
   let chosen = fn() -> Int {
     let cur = viz_json_val_str(sig.get())
     for i in 0..<ids.length() {
@@ -204,7 +215,77 @@ fn viz_render_segmented(
         return i
       }
     }
-    0
+    if store.chat_slot is Some(_) && key == "groupBy" { -1 } else { 0 }
+  }
+  let live_labels = fn() -> Array[String] {
+    let q_on = store.chat_slot is Some(_) && key == "focus" && {
+      let qt = store.chat_ui.search_text.get().trim()
+      qt != "" && store.chat_ui.host_search_applied_for.get() != qt
+    }
+    let wn = if q_on { store.chat_ui.search_waiting.get() } else { -1 }
+    collections::arr_mapi(labels, fn(i, l) {
+      if q_on && wn >= 0 && ids[i] == "waiting" {
+        sf::t("web-pages.viz.needsCount", args=[("n", wn.to_string())])
+      } else {
+        viz_interp(store, l)
+      }
+    })
+  }
+  let choose = fn(idx : Int) {
+    guard idx >= 0 && idx < ids.length() && idx != chosen() else { return }
+    viz_state_set(store, hears, chat, key, codec::Json::String(ids[idx]))
+  }
+  // A single remaining choice inside a popover (e.g. `site` when `state`/`person`/`tag` live in the bar).
+  if store.chat_ui.popover_inner_w > 0.0 && ids.length() == 1 {
+    let oid = ids[0]
+    let fb = viz_json_str(obj, "fallback", "state")
+    let pop_w = store.chat_ui.popover_inner_w
+    parent.pick(fn() { viz_json_val_str(sig.get()) == oid }, fn(slot, on) {
+      viz_render_popover_choice(slot, store, fn() { live_labels()[0] }, "", if on { .Plain } else { .Ghost }, pop_w, fn() {
+        viz_state_set(store, hears, chat, key, codec::Json::String(if on { fb } else { oid }))
+      })
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    return
+  }
+  // (a chat view's own choices, in its bar or over its timeline: quiet words, no track; layout icons on the right;
+  // the legacy 2-option waiting filter stays one toggle)
+  if in_row && label == "" && store.chat_ui.has_bar && store.chat_ui.popover_inner_w <= 0.0 {
+    match store.chat_ui.bar_tier {
+      Some(tier) if ids.length() == 2 && ids[0] == "all" =>
+      viz_render_bar_toggle(parent, fn() { live_labels()[1] }, fn() { chosen() == 1 }, fn() { choose(1 - chosen()) }, fn() { tier() >= 2 })
+      Some(tier) if key == "mode" && ids.contains("board") && ids.contains("list") => {
+        parent.show(fn() { tier() < 2 && !store.chat_ui.search_open.get() }, fn(slot) {
+          slot.row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail").gap(.Is(8.0), loc="src/sfbase/viz_primitives.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+          viz_render_mode_icons(slot, ids, live_labels, chosen, choose)
+          viz_bar_hair(slot)
+        }, along_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+      }
+      _ => {
+        let mut wi = -1
+        if key == "focus" {
+          for i in 0..<ids.length() {
+            if ids[i] == "waiting" { wi = i; break }
+          }
+        }
+        viz_render_quiet_tabs(parent, live_labels, ids.length(), chosen, choose, wait_idx=wi)
+      }
+    }
+    return
+  }
+  if in_row && label == "" {
+    sf::seg_node(
+      parent,
+      live_labels,
+      chosen,
+      fn(idx) {
+        guard idx >= 0 && idx < ids.length() && idx != chosen() else { return }
+        viz_state_set(store, hears, chat, key, codec::Json::String(ids[idx]))
+      },
+      each_own=true,
+      loc="src/sfbase/viz_primitives.pion@stillfail",
+    )
+    |> ignore
+    return
   }
   parent.box(fn(col) {
     sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
@@ -216,12 +297,13 @@ fn viz_render_segmented(
     }
     sf::seg_node(
       col,
-      fn() { collections::arr_map(labels, fn(l) { viz_interp(store, l) }) },
+      live_labels,
       chosen,
       fn(idx) {
         guard idx >= 0 && idx < ids.length() && idx != chosen() else { return }
         viz_state_set(store, hears, chat, key, codec::Json::String(ids[idx]))
       },
+      each_own=true,
       loc="src/sfbase/viz_primitives.pion@stillfail",
     )
     |> ignore
@@ -587,12 +669,47 @@ fn viz_render_range_bar(
       two_d(m1) + "/" + two_d(d1) + "–" + two_d(m2) + "/" + two_d(d2)
     }
   }
+  let chat_lookup = fn(lo : collections::OrderedMap[String, codec::Json]) -> Option[ChatItem] {
+    let ck = viz_json_str(lo, "chatKey", "")
+    if ck == "" { return Option::None }
+    match store.chat_slot {
+      Some(slot) => (slot.lookup)(ck)
+      Option::None => Option::None
+    }
+  }
+  let slot_ver = fn() -> Int {
+    match store.chat_slot {
+      Some(slot) => (slot.version)()
+      Option::None => 0
+    }
+  }
+  let resolved_chats = signals::computed_ref(fn(_) {
+    let _ = slot_ver()
+    collections::arr_map(lane_objs, chat_lookup)
+  })
+  let has_any_chat = signals::computed_ref(fn(_) {
+    for c in resolved_chats.get() {
+      if c is Some(_) { return true }
+    }
+    false
+  })
+  let labels = signals::computed_ref(fn(_) {
+    let items = resolved_chats.get()
+    collections::arr_mapi(lane_objs, fn(i, lo) {
+      match items[i] {
+        Some(item) => if item.title != "" { item.title } else { item.id }
+        Option::None => viz_interp(store, viz_json_str(lo, "label", ""))
+      }
+    })
+  })
+  let axis_top = sf::lower(viz_json_str(obj, "axisPosition", "")) == "top"
   let texts = signals::computed_ref(fn(_) {
     let (dmin, _, _, _) = dom.get()
     let u = viz_interp(store, unit)
-    collections::arr_map(lane_objs, fn(lo) {
+    let items = resolved_chats.get()
+    collections::arr_mapi(lane_objs, fn(i, lo) {
       let detail = viz_json_str(lo, "value_text", viz_json_str(lo, "detail", ""))
-      if detail != "" {
+      let range_s = if detail != "" {
         viz_interp(store, detail)
       } else {
         let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
@@ -604,9 +721,15 @@ fn viz_render_range_bar(
           viz_fmt_clean_double(a) + "–" + viz_fmt_clean_double(b) + (if u != "" { " " + u } else { "" })
         }
       }
+      // (whose it is stands beside its title where the chat says who: the bar then says only when)
+      let said_beside = match items[i] {
+        Some(item) => axis_top && (item.people.length() > 0 || item.people_text != "")
+        Option::None => true
+      }
+      let meta_lbl = if said_beside { "" } else { viz_interp(store, viz_json_str(lo, "label", "")) }
+      if meta_lbl != "" { meta_lbl + " " + range_s } else { range_s }
     })
   })
-  let labels = signals::computed_ref(fn(_) { collections::arr_map(lane_objs, fn(lo) { viz_interp(store, viz_json_str(lo, "label", "")) }) })
   parent.box(fn(col) {
     sf::style_node(col, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
     if title != "" {
@@ -629,222 +752,859 @@ fn viz_render_range_bar(
       }, loc="src/sfbase/viz_primitives.pion@stillfail")
       |> ignore
     }
-    // Three columns a lane: its label, its track on the shared scale, what it says at its end. The label's and the end's
-    // widths are each lane's widest (so every track starts and ends at the same x), at most a share of the room.
+    // Linear Roadmap top-axis grouped timeline when rendering chat lanes or `axisPosition: "top"`.
+    let axis_top_req = sf::lower(viz_json_str(obj, "axisPosition", "")) == "top"
+    let group_title_raw = viz_json_str(obj, "groupTitle", "")
+    let has_now = collections::ordered_map_contains_mapkey(obj, "now")
+    let now_json = collections::ordered_map_get_mapkey(obj, "now")
     col.by_room(loc="src/sfbase/viz_primitives.pion@stillfail", fn(holder, given) {
       let room = fn() -> Double {
         let w = given.width()
         if w > 80.0 { w } else { 320.0 }
       }
-      let gap = ui::Space::S3.px()
-      let label_w_now = signals::computed_ref(fn(_) {
-        let mut most = 0
-        for l in labels.get() {
-          let d = viz_display_width(l)
-          if d > most { most = d }
-        }
-        // (a unit of display width half the label's size: a CJK character one size wide)
-        let unit_w = ui::style_words(viz_lane_words).size * 0.52
-        sf::dclamp(most.to_double() * unit_w + 4.0, 28.0, sf::dmax(28.0, room() * 0.28))
-      })
-      let label_w = fn() -> Double { label_w_now.get() }
-      let end_w_now = signals::computed_ref(fn(_) {
-        let mut most = 0
-        for t in texts.get() {
-          let d = viz_display_width(t)
-          if d > most { most = d }
-        }
-        let unit_w = ui::style_words(viz_tabular_caption()).size * 0.58
-        sf::dclamp(most.to_double() * unit_w + 4.0, 24.0, sf::dmax(24.0, room() * 0.3))
-      })
-      let end_w = fn() -> Double { end_w_now.get() }
-      let track_w = fn() -> Double { sf::dmax(40.0, room() - label_w() - end_w() - gap * 2.0) }
-      let to_x = fn(v : Double) -> Double {
-        let (dmin, dmax, _, _) = dom.get()
-        let span = if dmax > dmin { dmax - dmin } else { 1.0 }
-        sf::dclamp((v - dmin) / span, 0.0, 1.0) * track_w()
-      }
-      let lanes_h = viz_lane_h * lane_objs.length().to_double()
-      let bar_top = (viz_lane_h - viz_lane_bar_h) * 0.5
       sf::style_node(holder, fn() { viz_w_full() }, loc="src/sfbase/viz_primitives.pion@stillfail")
-      holder.box(fn(grid) {
-        sf::style_node(grid, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AStart) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-        // (the labels)
-        grid.box(fn(label_col) {
-          sf::style_node(label_col, fn() { ui::style(w=viz_fixed_len(label_w())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
-          for li in 0..<lane_objs.length() {
-            label_col.box(fn(cell) {
-              sf::style_node(cell, fn() { ui::style(w=.Full, h=viz_fixed_len(viz_lane_h), justify=.JCenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-              sf::read_words_node(cell, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
-            }, loc="src/sfbase/viz_primitives.pion@stillfail")
-            |> ignore
+      holder.pick(fn() { axis_top_req }, fn(mode_slot, linear_mode) {
+        sf::style_node(mode_slot, fn() { viz_w_full() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        if linear_mode {
+          let is_narrow = fn() -> Bool { room() < 560.0 }
+          let label_w = fn() -> Double {
+            if is_narrow() {
+              sf::dclamp(room() * 0.38, 120.0, 180.0)
+            } else {
+              sf::dclamp(room() * 0.26, 200.0, 300.0)
+            }
           }
-        }, loc="src/sfbase/viz_primitives.pion@stillfail")
-        |> ignore
-        // (the tracks: the ticks' rules and the overlap's band through every lane, each lane's capsule over its track)
-        grid.box(fn(tracks) {
-          sf::style_node(tracks, fn() { ui::style(w=viz_fixed_len(track_w()), h=viz_fixed_len(lanes_h)) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
-          tracks.each(at_once=true, fn() {
-            let (_, _, ticks, _) = dom.get()
-            collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
-          }, fn(p) { p.0 }, fn(rule, p) {
-            rule.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .offset(.By(fn() { (sf::dclamp(to_x(p.get().1) - 0.5, 0.0, track_w() - 1.0), 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .width(.Is(Some(1.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .ground(.By(fn() { sf::theme().p.line }), loc="src/sfbase/viz_primitives.pion@stillfail")
-            |> ignore
-          }, loc="src/sfbase/viz_primitives.pion@stillfail")
-          // (each lane's track, a faint capsule the width of the scale)
-          for idx in 0..<lane_objs.length() {
-            let lane_y = viz_lane_h * idx.to_double()
-            tracks.box(fn(track) {
-              track.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .offset(.Is((0.0, lane_y + bar_top)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .width(.By(fn() { Some(track_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .height(.Is(Some(viz_lane_bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .ground(.By(fn() { sf::theme().p.line }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
+          let track_w = fn() -> Double { sf::dmax(60.0, room() - label_w()) }
+          let tx_pad = fn() -> Double { if track_w() > 120.0 { 12.0 } else { 4.0 } }
+          let to_x = fn(v : Double) -> Double {
+            let (dmin, dmax, _, _) = dom.get()
+            let span = if dmax > dmin { dmax - dmin } else { 1.0 }
+            let p = tx_pad()
+            let inner = sf::dmax(1.0, track_w() - p * 2.0)
+            p + sf::dclamp((v - dmin) / span, 0.0, 1.0) * inner
+          }
+          let draw_grid_and_now = fn(tr : view::View, row_h : Double) {
+            tr.each(at_once=true, fn() {
+              let (_, _, ticks, _) = dom.get()
+              collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
+            }, fn(p) { p.0 }, fn(rule, p) {
+              rule.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .offset(.By(fn() { (sf::dclamp(to_x(p.get().1) - 0.5, 0.0, track_w() - 1.0), 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .width(.Is(Some(1.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .height(.Is(Some(row_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.05) }), loc="src/sfbase/viz_primitives.pion@stillfail")
               |> ignore
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
-            |> ignore
-          }
-          tracks.show(fn() { dom.get().3 is Some(_) }, fn(ov) {
-            let band = fn() -> (Double, Double) {
-              match dom.get().3 {
-                Some((os, oe, _)) => {
-                  let x0 = to_x(os)
-                  (x0, sf::dmax(2.0, to_x(oe) - x0))
-                }
-                Option::None => (0.0, 0.0)
-              }
+            if has_now {
+              tr.box(fn(now_line) {
+                now_line.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .offset(.By(fn() {
+                  let nv = viz_eval_num_json(store, now_json, dom.get().0)
+                  (sf::dclamp(to_x(nv) - 0.5, 0.0, track_w() - 1.0), 0.0)
+                }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .width(.Is(Some(1.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .height(.Is(Some(row_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.30) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
             }
-            ov.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .offset(.By(fn() { (band().0, 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .width(.By(fn() { Some(band().1) }), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .alpha(.Is(0.16), loc="src/sfbase/viz_primitives.pion@stillfail")
-            .radius(.Is(2.0), loc="src/sfbase/viz_primitives.pion@stillfail")
-            |> ignore
-          }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          }
+          // Precompute contiguous group sections for `group` header rows.
+          let groups_meta : Array[(String, Int, Array[Int])] = []
           for idx, lo in lane_objs {
-            let l_tone = viz_json_str(lo, "tone", viz_json_str(lo, "color", ""))
-            let l_chat_key = viz_json_str(lo, "chatKey", "")
-            let l_id = viz_json_str(lo, "id", "")
-            let lane_y = viz_lane_h * idx.to_double()
-            let bounds = fn() -> (Double, Double) {
-              let (dmin, _, _, _) = dom.get()
-              let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
-              let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
-              if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
+            let gname = viz_json_str(lo, "group", "")
+            if gname != "" {
+              let gn = groups_meta.length()
+              if gn > 0 && groups_meta[gn - 1].0 == gname {
+                groups_meta[gn - 1].2.push(idx)
+              } else {
+                groups_meta.push((gname, idx, [idx]))
+              }
             }
-            // (its bar over its track)
-            tracks.box(fn(seg) {
-              seg.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .offset(.By(fn() {
-                let (a, _) = bounds()
-                (to_x(a), lane_y + bar_top)
-              }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .width(.By(fn() {
-                let (a, b) = bounds()
-                Some(sf::dmax(viz_lane_bar_h, to_x(b) - to_x(a)))
-              }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .height(.Is(Some(viz_lane_bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .ground(.By(fn() {
-                let t = viz_interp(store, l_tone)
-                if t == "" { sf::theme().p.text } else { viz_tone_color(t, idx) }
-              }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
-              |> ignore
-              if l_chat_key != "" {
-                seg.on_press(fn() {
-                  match store.chat_slot {
-                    Some(slot) => (slot.open)(l_chat_key)
-                    Option::None => ()
+          }
+          let group_meta_at : Map[Int, (String, Array[Int])] = Map([])
+          for gm in groups_meta {
+            group_meta_at.set(gm.1, (gm.0, gm.2))
+          }
+          let header_h = 32.0
+          let grp_h = 36.0
+          let lane_h = 38.0
+          let bar_h = 22.0
+          let bar_y = (lane_h - bar_h) * 0.5
+          let cu = store.chat_ui
+          let lane_matches_search = fn(li : Int) -> Bool {
+            let q = cu.search_text.get()
+            let qt = q.trim()
+            if qt == "" || cu.host_search_applied_for.get() == qt { return true }
+            match resolved_chats.get()[li] {
+              Some(item) => viz_chat_matches_search(item, q)
+              Option::None => sf::lower(labels.get()[li]).contains(sf::lower(qt))
+            }
+          }
+          let group_vis_count = fn(idxs : Array[Int]) -> Int {
+            let mut n = 0
+            for gi in idxs {
+              if lane_matches_search(gi) { n += 1 }
+            }
+            n
+          }
+          let refresh_tl_visible = fn() {
+            let q = cu.search_text.untracked()
+            let qt = q.trim()
+            let q_on = qt != ""
+            let host_searched = q_on && cu.host_search_applied_for.untracked() == qt
+            let mut wait_n = 0
+            let seen_wait : Array[String] = []
+            let vis_keys : Array[String] = []
+            let items = signals::untracked(fn() { resolved_chats.get() })
+            let lbls = signals::untracked(fn() { labels.get() })
+            for idx, lo in lane_objs {
+              let ck = viz_json_str(lo, "chatKey", "")
+              let rg = viz_json_str(lo, "group", "")
+              let folded = rg != "" && collections::ordered_map_get_mapkey(cu.collapsed_groups, "tl:" + rg).unwrap_or(false)
+              let hit = if !q_on || host_searched {
+                true
+              } else {
+                match items[idx] {
+                  Some(item) => viz_chat_matches_search(item, q)
+                  Option::None => sf::lower(lbls[idx]).contains(sf::lower(qt))
+                }
+              }
+              if hit {
+                if q_on && !host_searched && ck != "" && !seen_wait.contains(ck) {
+                  seen_wait.push(ck)
+                  match items[idx] {
+                    Some(item) if viz_chat_is_need(item) => wait_n += 1
+                    _ => ()
                   }
-                })
+                }
+                if !folded && ck != "" && !vis_keys.contains(ck) {
+                  vis_keys.push(ck)
+                }
+              }
+            }
+            cu.search_waiting.set(if q_on && !host_searched { wait_n } else { -1 })
+            let cur_kb = cu.kb_focus_key.untracked()
+            if cur_kb != "" && !vis_keys.contains(cur_kb) {
+              viz_kb_set_focus(cu, "")
+            }
+          }
+          mode_slot.reacts(fn() {
+            let sv = match store.chat_slot { Some(s) => (s.version)(), Option::None => 0 }
+            (sv, cu.search_text.get(), cu.host_search_applied_for.get(), cu.collapsed_ver.get())
+          }, fn(_) { refresh_tl_visible() }, at_start=true)
+          mode_slot.box(fn(frame) {
+            frame.width(.By(fn() { Option::None }), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+            // Top date header bar
+            frame.box(fn(hdr) {
+              hdr
+              .width(.By(fn() { Option::None }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .height(.Is(Some(header_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+              hdr.box(fn(lh) {
+                lh
+                .width(.By(fn() { Some(label_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .height(.Is(Some(header_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .padding(.Is((8.0, 0.0, 10.0, 0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .lies_along(.Is(.Start), loc="src/sfbase/viz_primitives.pion@stillfail")
                 |> ignore
-              } else if l_id != "" {
-                let ev_obj = lo
-                seg.on_press(fn() {
-                  viz_run_action(store, hears, ev_obj, chat?=chat)
-                })
+                let gt_txt = if group_title_raw != "" { viz_interp(store, group_title_raw) } else { "" }
+                sf::read_words_node(lh, fn() { if gt_txt != "" { gt_txt } else { sf::t("web-pages.viz.timelineTopic") } }, fn() {
+                  ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+                }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+              hdr.box(fn(rh) {
+                rh
+                .width(.By(fn() { Some(track_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .height(.Is(Some(header_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .clips(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+                let box_w = 48.0
+                let min_gap = 56.0
+                let tag_w = 44.0
+                let hits_now = fn(cx : Double) -> Bool {
+                  if !has_now { return false }
+                  let nv = viz_eval_num_json(store, now_json, dom.get().0)
+                  let now_left = sf::dclamp(to_x(nv) - tag_w * 0.5, 4.0, sf::dmax(4.0, track_w() - tag_w - 4.0))
+                  cx + box_w + 4.0 > now_left && cx < now_left + tag_w + 4.0
+                }
+                let drawn_ticks = fn() -> Array[(Int, Double)] {
+                  let (_, _, ticks, _) = dom.get()
+                  let tw_now = track_w()
+                  let max_x = sf::dmax(0.0, tw_now - box_w)
+                  let out : Array[(Int, Double)] = []
+                  let mut prev_cx = -1000.0
+                  for i, tv in ticks {
+                    let cx = sf::dclamp(to_x(tv) - box_w * 0.5, 0.0, max_x)
+                    if hits_now(cx) {
+                      continue
+                    }
+                    if out.length() == 0 || cx >= prev_cx + min_gap {
+                      out.push((i, tv))
+                      prev_cx = cx
+                    }
+                  }
+                  let n = ticks.length()
+                  if n >= 2 && out.length() >= 1 && out[out.length() - 1].0 != n - 1 {
+                    let last_tv = ticks[n - 1]
+                    let last_cx = sf::dclamp(to_x(last_tv) - box_w * 0.5, 0.0, max_x)
+                    if !hits_now(last_cx) && out.length() >= 2 {
+                      let prev2_cx = sf::dclamp(to_x(out[out.length() - 2].1) - box_w * 0.5, 0.0, max_x)
+                      if last_cx >= prev2_cx + min_gap {
+                        out[out.length() - 1] = (n - 1, last_tv)
+                      }
+                    }
+                  }
+                  out
+                }
+                rh.each(at_once=true, drawn_ticks, fn(p) { p.0 }, fn(tw, p) {
+                  let words = fn() {
+                    let tv = p.get().1
+                    if viz_interp(store, unit) == "ms" && tv >= 1.0e11 { fmt_md(tv) } else { viz_fmt_clean_double(tv) }
+                  }
+                  tw.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .width(.Is(Some(box_w)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(header_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .lies_along(.Is(.Middle), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .offset(.By(fn() {
+                    let x = to_x(p.get().1) - box_w * 0.5
+                    (sf::dclamp(x, 0.0, sf::dmax(0.0, track_w() - box_w)), 0.0)
+                  }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                  sf::read_words_node(tw, words, fn() {
+                    ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                if has_now {
+                  rh.box(fn(now_tag) {
+                    now_tag
+                    .over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .offset(.By(fn() {
+                      let nv = viz_eval_num_json(store, now_json, dom.get().0)
+                      (sf::dclamp(to_x(nv) - tag_w * 0.5, 4.0, sf::dmax(4.0, track_w() - tag_w - 4.0)), 6.0)
+                    }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .width(.Is(Some(tag_w)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .height(.Is(Some(20.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .ground(.By(fn() {
+                      let p = sf::theme().p
+                      sf::over(p.bg, viz_selected_ground())
+                    }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .radius(.Is(6.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .lies_along(.Is(.Middle), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    |> ignore
+                    sf::read_words_node(now_tag, fn() { sf::t("web-pages.viz.timelineNow") }, fn() {
+                      ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
+                    }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                }
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+            // Bottom hairline under header
+            frame.box(fn(hr) {
+              sf::style_node(hr, fn() { ui::style(w=.Full, h=viz_fixed_len(1.0), bg=.Data(sf::alpha(sf::theme().p.text, 0.07))) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+            // Grouped lane rows (collapsible local-signal groups, 0 Wasm roundtrip).
+            for idx, lo in lane_objs {
+              let row_group = viz_json_str(lo, "group", "")
+              let tl_gid = if row_group != "" { "tl:" + row_group } else { "" }
+              match group_meta_at.get(idx) {
+                Some((gname, g_idxs)) => {
+                  let gid = "tl:" + gname
+                  let grp_over = if idx > 0 { 10.0 } else { 4.0 }
+                  frame.show(fn() { group_vis_count(g_idxs) > 0 }, fn(ghead_slot) {
+                    sf::style_node(ghead_slot, fn() { viz_w_full() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                    ghead_slot.box(fn(grow) {
+                      grow
+                      .width(.By(fn() { Option::None }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      // (a group stands apart from the one over it by room, not by a rule; the days' lines go through it)
+                      .height(.Is(Some(grp_over + grp_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .lines_up(.Is(Some(.End)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      |> ignore
+                      sf::action_box_node(grow, fn() { viz_interp(store, gname) }, fn(_) {
+                        viz_group_toggle_collapsed(cu, gid)
+                      }, fn(lg) {
+                        lg
+                        .width(.By(fn() { Some(label_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .height(.Is(Some(grp_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .clips(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .padding(.Is((8.0, 0.0, 10.0, 0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .radius(.Is(7.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .gap(.Is(8.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        |> ignore
+                        sf::hover_ground_node(lg)
+                        lg.box(fn(ch_box) {
+                          ch_box.shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail").width(.Is(Some(14.0)), loc="src/sfbase/viz_primitives.pion@stillfail").row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                          ch_box.pick(fn() { viz_group_is_collapsed(cu, gid) }, fn(cw, folded) {
+                            sf::icon_node(cw, if folded { "chevron-right" } else { "chevron-down" }, 12.0, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                          }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                        |> ignore
+                        lg.box(fn(gtw) {
+                          gtw
+                          .shrink(.Is(1.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                          .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                          .height(.Is(Some(grp_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                          .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                          .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                          .clips(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                          |> ignore
+                          sf::read_words_node(gtw, fn() { viz_interp(store, gname) }, fn() {
+                            ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
+                          }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                        |> ignore
+                        sf::read_words_node(lg, fn() { group_vis_count(g_idxs).to_string() }, fn() {
+                          ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+                        }, loc="src/sfbase/viz_primitives.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                      |> ignore
+                      grow.box(fn(rg) {
+                        rg
+                        .width(.By(fn() { Some(track_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .height(.Is(Some(grp_over + grp_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        .clips(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                        |> ignore
+                        draw_grid_and_now(rg, grp_over + grp_h)
+                      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                }
+                Option::None => ()
+              }
+              let li = idx
+              let l_tone = viz_json_str(lo, "tone", viz_json_str(lo, "color", ""))
+              let l_chat_key = viz_json_str(lo, "chatKey", "")
+              let is_sel = fn() { l_chat_key != "" && (match store.chat_slot { Some(slot) => (slot.selected)() == l_chat_key, Option::None => false }) }
+              let l_id = viz_json_str(lo, "id", "")
+              let interactive = l_chat_key != "" || l_id != ""
+              let bounds = fn() -> (Double, Double) {
+                let (dmin, _, _, _) = dom.get()
+                let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
+                let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
+                if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
+              }
+              let bar_w = fn() -> Double {
+                let (a, b) = bounds()
+                let max_bw = sf::dmax(24.0, track_w() - tx_pad() * 2.0)
+                sf::dmin(max_bw, sf::dmax(24.0, to_x(b) - to_x(a)))
+              }
+              let bar_x = fn() -> Double {
+                let p = tx_pad()
+                sf::dclamp(to_x(bounds().0), p, sf::dmax(p, track_w() - p - bar_w()))
+              }
+              let draw_row_inner = fn(r : view::View) {
+                let kb_sig = if l_chat_key != "" { Some(viz_kb_acquire_focus(cu, l_chat_key)) } else { Option::None }
+                let is_kb = fn() { match kb_sig { Some(s) => s.get(), Option::None => false } }
+                if l_chat_key != "" {
+                  let ktok = viz_kb_mount(cu, li, l_chat_key)
+                  r.owns(fn() {
+                    viz_kb_unmount(cu, ktok)
+                    viz_kb_release_focus(cu, l_chat_key)
+                  }) |> ignore
+                  r.reacts(is_kb, fn(foc) {
+                    if foc { viz_kb_scroll_into_view(r) }
+                  }, at_start=false)
+                }
+                r
+                .width(.By(fn() { Option::None }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .height(.Is(Some(lane_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .radius(.Is(8.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .ground(.By(fn() { if viz_row_lit(is_sel(), is_kb()) { viz_selected_ground() } else { 0L } }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .edge(.By(fn() { if is_kb() && !viz_row_lit(is_sel(), true) { viz_keyboard_edge() } else { (0.0, 0L) } }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+                // Left cell: status icon + chat title + fixed right 18pt avatar
+                r.box(fn(lc) {
+                  lc
+                  .width(.By(fn() { Some(label_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(lane_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .padding(.Is((8.0, 0.0, 12.0, 0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .gap(.Is(8.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                  lc.pick(fn() {
+                    match resolved_chats.get()[li] {
+                      Some(item) => viz_chat_status_kind(item)
+                      Option::None => ""
+                    }
+                  }, fn(iw, sk) {
+                    iw.shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                    if sk != "" {
+                      viz_chat_status_node(iw, sk, 14.0)
+                    }
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  lc.box(fn(tw) {
+                    sf::style_node(tw, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+                    sf::read_words_node(tw, fn() { labels.get()[li] }, fn() {
+                      ui::text_style(size=.Ui, color=.Fg, wrap=false)
+                    }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                  lc.show(fn() {
+                    match resolved_chats.get()[li] {
+                      Some(item) => item.people.length() > 0 || item.people_text != ""
+                      Option::None => false
+                    }
+                  }, fn(avw) {
+                    avw.shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                    sf::avatar_node(avw, fn() {
+                      match resolved_chats.get()[li] {
+                        Some(item) if item.people.length() > 0 => item.people[0].id
+                        Some(item) => item.people_text
+                        Option::None => ""
+                      }
+                    }, fn() {
+                      match resolved_chats.get()[li] {
+                        Some(item) if item.people.length() > 0 => item.people[0].name
+                        Some(item) => item.people_text
+                        Option::None => ""
+                      }
+                    }, fn() {
+                      match resolved_chats.get()[li] {
+                        Some(item) if item.people.length() > 0 => item.people[0].picture
+                        _ => ""
+                      }
+                    }, 16.0, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  }, along_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+                // Right cell: full remaining width (66-70%) with grid, soft rounded bar, optically centered label, and `now` line
+                r.box(fn(rc) {
+                  rc
+                  .width(.By(fn() { Some(track_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(lane_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .shrink(.Is(0.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .clips(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                  draw_grid_and_now(rc, lane_h)
+                  rc.box(fn(seg) {
+                    let t_now = fn() { sf::lower(viz_interp(store, l_tone).trim()) }
+                    seg
+                    .over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .offset(.By(fn() { (bar_x(), bar_y) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .width(.By(fn() { Some(bar_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .height(.Is(Some(bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .ground(.By(fn() {
+                      let p = sf::theme().p
+                      let t = t_now()
+                      if t == "accent" || t == "primary" || t == "busy" {
+                        sf::over(p.bg, sf::alpha(p.accent, if sf::theme().dark { 0.22 } else { 0.12 }))
+                      } else if t == "warn" || t == "warning" || t == "amber" || t == "wait" {
+                        sf::over(p.bg, sf::alpha(p.warn_ink, if sf::theme().dark { 0.17 } else { 0.12 }))
+                      } else {
+                        sf::over(p.bg, sf::alpha(p.text, if sf::theme().dark { 0.12 } else { 0.07 }))
+                      }
+                    }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .radius(.Is(6.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .lies_along(.Is(.Start), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .clips(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    |> ignore
+                    seg.show(fn() { bar_w() >= 96.0 && texts.get()[li] != "" }, fn(in_lbl) {
+                      in_lbl
+                      .grow(.Is(1.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .height(.Is(Some(bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .padding(.Is((0.0, 1.0, 0.0, 0.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .lies_along(.Is(.Start), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      |> ignore
+                      sf::read_words_node(in_lbl, fn() { texts.get()[li] }, fn() {
+                        ui::text_style(size=.Meta, color=.Subtle, tabular=true, wrap=false)
+                      }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                    }, along_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                  rc.show(fn() {
+                    if bar_w() >= 96.0 || texts.get()[li] == "" { return false }
+                    let right_room = track_w() - (bar_x() + bar_w()) - 13.0
+                    let left_room = bar_x() - 13.0
+                    right_room >= 48.0 || left_room >= 48.0
+                  }, fn(out_lbl) {
+                    let est_label_w = fn(s : String) -> Double {
+                      let mut w = 12.0
+                      let n = s.length()
+                      for i in 0..<n {
+                        let b = s.code_unit_at(i).to_int()
+                        if b < 0x80 {
+                          w += 7.0
+                        } else if b >= 0xE3 {
+                          w += 12.0
+                        } else if b >= 0xC0 {
+                          w += 7.0
+                        }
+                      }
+                      w
+                    }
+                    let place_right = fn() -> Bool {
+                      let tw = track_w()
+                      let bx = bar_x()
+                      let be = bx + bar_w()
+                      let need_w = est_label_w(texts.get()[li])
+                      let right_edge_room = sf::dmax(0.0, (tw - 8.0) - (be + 5.0))
+                      let left_room = sf::dmax(0.0, (bx - 5.0) - 8.0)
+                      let now_lx = if has_now {
+                        sf::dclamp(to_x(viz_eval_num_json(store, now_json, dom.get().0)), 0.0, tw)
+                      } else {
+                        -1.0
+                      }
+                      let right_now_room = if has_now && be <= now_lx - 4.0 {
+                        sf::dmax(0.0, (now_lx - 6.0) - (be + 5.0))
+                      } else {
+                        right_edge_room
+                      }
+                      let safe_right = sf::dmin(right_edge_room, right_now_room)
+                      if safe_right >= need_w {
+                        true
+                      } else if left_room >= need_w {
+                        false
+                      } else {
+                        safe_right >= left_room
+                      }
+                    }
+                    let avail_w = fn() -> Double {
+                      let tw = track_w()
+                      if place_right() {
+                        let be = bar_x() + bar_w()
+                        let edge_room = sf::dmax(0.0, (tw - 8.0) - (be + 5.0))
+                        if has_now && be <= sf::dclamp(to_x(viz_eval_num_json(store, now_json, dom.get().0)), 0.0, tw) - 4.0 {
+                          let now_lx = sf::dclamp(to_x(viz_eval_num_json(store, now_json, dom.get().0)), 0.0, tw)
+                          sf::dmin(edge_room, sf::dmax(0.0, (now_lx - 6.0) - (be + 5.0)))
+                        } else {
+                          edge_room
+                        }
+                      } else {
+                        sf::dmax(0.0, (bar_x() - 5.0) - 8.0)
+                      }
+                    }
+                    out_lbl
+                    .over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .offset(.By(fn() {
+                      let x = if place_right() { bar_x() + bar_w() + 5.0 } else { 8.0 }
+                      (x, 0.0)
+                    }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .width(.By(fn() { Some(avail_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .height(.Is(Some(lane_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    .lies_along(.By(fn() { if place_right() { .Start } else { .End } }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                    |> ignore
+                    out_lbl.box(fn(lbl_bg) {
+                      sf::style_node(lbl_bg, fn() { ui::style(max_w=viz_fixed_len(avail_w()), min_w=viz_zero_len) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                      lbl_bg
+                      .padding(.Is((4.0, 2.0, 4.0, 2.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .ground(.By(fn() { if viz_row_lit(is_sel(), is_kb()) { sf::over(sf::theme().p.bg, viz_selected_ground()) } else { sf::theme().p.bg } }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .radius(.Is(4.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .row(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                      |> ignore
+                      sf::read_words_node(lbl_bg, fn() { texts.get()[li] }, fn() {
+                        ui::text_style(size=.Meta, color=.Subtle, tabular=true, wrap=false)
+                      }, loc="src/sfbase/viz_primitives.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }
+              frame.show(fn() {
+                (tl_gid == "" || !viz_group_is_collapsed(cu, tl_gid)) && lane_matches_search(li)
+              }, fn(row_slot) {
+                sf::style_node(row_slot, fn() { viz_w_full() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                if interactive {
+                  let ev_obj = lo
+                  sf::action_box_node(row_slot, fn() { labels.get()[li] }, fn(_) {
+                    if l_chat_key != "" {
+                      viz_kb_set_focus(cu, l_chat_key)
+                      match store.chat_slot {
+                        Some(slot) => (slot.open)(l_chat_key)
+                        Option::None => ()
+                      }
+                    } else {
+                      viz_run_action(store, hears, ev_obj, chat?=chat)
+                    }
+                  }, fn(r) {
+                    draw_row_inner(r)
+                    sf::hover_ground_node(r, on=fn() { !is_sel() }, color=fn() { sf::alpha(sf::theme().p.hover, 0.5) })
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                } else {
+                  row_slot.box(draw_row_inner, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            }
+          }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          |> ignore
+        } else {
+          // Legacy 3-column range_bar for non-chat widgets.
+          let row_h = 34.0
+          let gap = ui::Space::S3.px()
+          let label_w_now = signals::computed_ref(fn(_) {
+            let mut most = 0
+            for l in labels.get() {
+              let d = viz_display_width(l)
+              if d > most { most = d }
+            }
+            let unit_w = ui::style_words(viz_lane_words).size * 0.54
+            let cap = room() * 0.28
+            sf::dclamp(most.to_double() * unit_w + 4.0, 28.0, sf::dmax(28.0, cap))
+          })
+          let label_w = fn() -> Double { label_w_now.get() }
+          let end_w_now = signals::computed_ref(fn(_) {
+            let mut most = 0
+            for t in texts.get() {
+              let d = viz_display_width(t)
+              if d > most { most = d }
+            }
+            let unit_w = ui::style_words(viz_tabular_caption()).size * 0.58
+            let cap = room() * 0.3
+            sf::dclamp(most.to_double() * unit_w + 4.0, 24.0, sf::dmax(24.0, cap))
+          })
+          let end_w = fn() -> Double { end_w_now.get() }
+          let track_w = fn() -> Double { sf::dmax(40.0, room() - label_w() - end_w() - gap * 2.0) }
+          let to_x = fn(v : Double) -> Double {
+            let (dmin, dmax, _, _) = dom.get()
+            let span = if dmax > dmin { dmax - dmin } else { 1.0 }
+            sf::dclamp((v - dmin) / span, 0.0, 1.0) * track_w()
+          }
+          let lanes_h = row_h * lane_objs.length().to_double()
+          let bar_top = (row_h - viz_lane_bar_h) * 0.5
+          mode_slot.box(fn(grid) {
+            sf::style_node(grid, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AStart) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            grid.box(fn(label_col) {
+              sf::style_node(label_col, fn() { ui::style(w=viz_fixed_len(label_w())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+              for li in 0..<lane_objs.length() {
+                label_col.box(fn(cell) {
+                  sf::style_node(cell, fn() { ui::style(row=true, w=.Full, h=viz_fixed_len(row_h), gap=.S2, align=.ACenter, pl=.S1) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  cell.box(fn(tw) {
+                    sf::style_node(tw, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+                    sf::read_words_node(tw, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
                 |> ignore
               }
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
-          }
-          // Optional `now` vertical reference line
-          if collections::ordered_map_contains_mapkey(obj, "now") {
-            let now_json = collections::ordered_map_get_mapkey(obj, "now")
-            tracks.box(fn(now_line) {
-              now_line.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .offset(.By(fn() {
-                let nv = viz_eval_num_json(store, now_json, dom.get().0)
-                (sf::dclamp(to_x(nv) - 1.0, 0.0, track_w() - 2.0), 0.0)
-              }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .width(.Is(Some(2.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .ground(.By(fn() { sf::theme().p.red }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .radius(.Is(1.0), loc="src/sfbase/viz_primitives.pion@stillfail")
-              |> ignore
+            grid.box(fn(tracks) {
+              sf::style_node(tracks, fn() { ui::style(w=viz_fixed_len(track_w()), h=viz_fixed_len(lanes_h)) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+              tracks.each(at_once=true, fn() {
+                let (_, _, ticks, _) = dom.get()
+                collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
+              }, fn(p) { p.0 }, fn(rule, p) {
+                rule.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .offset(.By(fn() { (sf::dclamp(to_x(p.get().1) - 0.5, 0.0, track_w() - 1.0), 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .width(.Is(Some(1.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .ground(.By(fn() { sf::alpha(sf::theme().p.line, 0.55) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              for idx in 0..<lane_objs.length() {
+                let lane_y = row_h * idx.to_double()
+                tracks.box(fn(track) {
+                  track.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .offset(.Is((0.0, lane_y + bar_top)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .width(.By(fn() { Some(track_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(viz_lane_bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.05) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }
+              tracks.show(fn() { dom.get().3 is Some(_) }, fn(ov) {
+                let band = fn() -> (Double, Double) {
+                  match dom.get().3 {
+                    Some((os, oe, _)) => {
+                      let x0 = to_x(os)
+                      (x0, sf::dmax(2.0, to_x(oe) - x0))
+                    }
+                    Option::None => (0.0, 0.0)
+                  }
+                }
+                ov.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .offset(.By(fn() { (band().0, 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .width(.By(fn() { Some(band().1) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .alpha(.Is(0.14), loc="src/sfbase/viz_primitives.pion@stillfail")
+                .radius(.Is(2.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              for idx, lo in lane_objs {
+                let l_tone = viz_json_str(lo, "tone", viz_json_str(lo, "color", ""))
+                let lane_y = row_h * idx.to_double()
+                let bounds = fn() -> (Double, Double) {
+                  let (dmin, _, _, _) = dom.get()
+                  let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
+                  let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
+                  if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
+                }
+                tracks.box(fn(seg) {
+                  seg.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .offset(.By(fn() {
+                    let (a, _) = bounds()
+                    (to_x(a), lane_y + bar_top)
+                  }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .width(.By(fn() {
+                    let (a, b) = bounds()
+                    Some(sf::dmax(viz_lane_bar_h, to_x(b) - to_x(a)))
+                  }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(viz_lane_bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .ground(.By(fn() {
+                    let p = sf::theme().p
+                    let t = sf::lower(viz_interp(store, l_tone).trim())
+                    if t == "accent" || t == "primary" {
+                      p.accent
+                    } else if t == "warn" || t == "warning" || t == "amber" {
+                      p.warn_ink
+                    } else if t == "muted" || t == "neutral" || t == "ok" || t == "info" || t == "" {
+                      sf::over(p.bg, sf::alpha(p.text, 0.34))
+                    } else {
+                      viz_tone_color(t, idx)
+                    }
+                  }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }
+              if has_now {
+                tracks.box(fn(now_line) {
+                  now_line.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .offset(.By(fn() {
+                    let nv = viz_eval_num_json(store, now_json, dom.get().0)
+                    (sf::dclamp(to_x(nv) - 0.5, 0.0, track_w() - 1.0), 0.0)
+                  }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .width(.Is(Some(1.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .ground(.By(fn() { sf::alpha(sf::theme().p.accent, 0.65) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
-            tracks.box(fn(now_dot) {
-              now_dot.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .offset(.By(fn() {
-                let nv = viz_eval_num_json(store, now_json, dom.get().0)
-                (sf::dclamp(to_x(nv) - 3.0, 0.0, track_w() - 6.0), -3.0)
-              }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .width(.Is(Some(6.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .height(.Is(Some(6.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .ground(.By(fn() { sf::theme().p.red }), loc="src/sfbase/viz_primitives.pion@stillfail")
-              .radius(.Is(3.0), loc="src/sfbase/viz_primitives.pion@stillfail")
-              |> ignore
+            grid.box(fn(ends) {
+              sf::style_node(ends, fn() { ui::style(w=viz_fixed_len(end_w()), align=.AEnd, pr=.S1) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+              for li in 0..<lane_objs.length() {
+                ends.box(fn(cell) {
+                  sf::style_node(cell, fn() { ui::style(h=viz_fixed_len(row_h), justify=.JCenter, align=.AEnd) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  sf::read_words_node(cell, fn() { texts.get()[li] }, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
-          }
-        }, loc="src/sfbase/viz_primitives.pion@stillfail")
-        |> ignore
-        // (what each lane says at its end)
-        grid.box(fn(ends) {
-          sf::style_node(ends, fn() { ui::style(w=viz_fixed_len(end_w()), align=.AEnd) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
-          for li in 0..<lane_objs.length() {
-            ends.box(fn(cell) {
-              sf::style_node(cell, fn() { ui::style(h=viz_fixed_len(viz_lane_h), justify=.JCenter, align=.AEnd) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-              sf::read_words_node(cell, fn() { texts.get()[li] }, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
-            }, loc="src/sfbase/viz_primitives.pion@stillfail")
-            |> ignore
-          }
-        }, loc="src/sfbase/viz_primitives.pion@stillfail")
-        |> ignore
-      }, loc="src/sfbase/viz_primitives.pion@stillfail")
-      |> ignore
-      // (the ticks' words under the tracks, each centred on its rule, the first and last held inside them)
-      holder.box(fn(axis) {
-        sf::style_node(axis, fn() { ui::style(w=.Full, h=viz_fixed_len(18.0), pt=.S1) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-        axis.each(at_once=true, fn() {
-          let (_, _, ticks, _) = dom.get()
-          collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
-        }, fn(p) { p.0 }, fn(tw, p) {
-          let words = fn() {
-            let tv = p.get().1
-            if viz_interp(store, unit) == "ms" && tv >= 1.0e11 { fmt_md(tv) } else { viz_fmt_clean_double(tv) }
-          }
-          let box_w = 56.0
-          tw.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
-          .width(.Is(Some(box_w)), loc="src/sfbase/viz_primitives.pion@stillfail")
-          .offset(.By(fn() {
-            let x = label_w() + gap + to_x(p.get().1) - box_w * 0.5
-            (sf::dclamp(x, 0.0, sf::dmax(0.0, room() - box_w)), 4.0)
-          }), loc="src/sfbase/viz_primitives.pion@stillfail")
+            for idx, lo in lane_objs {
+              let l_chat_key = viz_json_str(lo, "chatKey", "")
+              let l_id = viz_json_str(lo, "id", "")
+              if l_chat_key != "" || l_id != "" {
+                let lane_y = row_h * idx.to_double()
+                let ev_obj = lo
+                let lbl_idx = idx
+                grid.box(fn(hit) {
+                  hit.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .offset(.Is((0.0, lane_y)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .width(.By(fn() { Some(room()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .height(.Is(Some(row_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  .radius(.Is(8.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                  sf::action_box_node(hit, fn() { labels.get()[lbl_idx] }, fn(_) {
+                    if l_chat_key != "" {
+                      match store.chat_slot {
+                        Some(slot) => (slot.open)(l_chat_key)
+                        Option::None => ()
+                      }
+                    } else {
+                      viz_run_action(store, hears, ev_obj, chat?=chat)
+                    }
+                  }, in_node=true, fn(h) {
+                    sf::hover_ground_node(h, color=fn() { sf::alpha(sf::theme().p.hover, 0.55) })
+                  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                |> ignore
+              }
+            }
+          }, loc="src/sfbase/viz_primitives.pion@stillfail")
           |> ignore
-          sf::style_node(tw, fn() { ui::style(align=.ACenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-          sf::read_words_node(tw, words, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
-        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          mode_slot.box(fn(axis) {
+            let box_w = 48.0
+            let min_gap = 52.0
+            let drawn_ticks = fn() -> Array[(Int, Double)] {
+              let (_, _, ticks, _) = dom.get()
+              let max_x = sf::dmax(0.0, room() - box_w)
+              let out : Array[(Int, Double)] = []
+              let mut prev_cx = -1000.0
+              for i, tv in ticks {
+                let cx = sf::dclamp(label_w() + gap + to_x(tv) - box_w * 0.5, 0.0, max_x)
+                if i == 0 || cx >= prev_cx + min_gap {
+                  out.push((i, tv))
+                  prev_cx = cx
+                }
+              }
+              let n = ticks.length()
+              if n >= 2 && out.length() >= 1 && out[out.length() - 1].0 != n - 1 {
+                let last_tv = ticks[n - 1]
+                let last_cx = sf::dclamp(label_w() + gap + to_x(last_tv) - box_w * 0.5, 0.0, max_x)
+                if out.length() >= 2 {
+                  let prev2_tv = out[out.length() - 2].1
+                  let prev2_cx = sf::dclamp(label_w() + gap + to_x(prev2_tv) - box_w * 0.5, 0.0, max_x)
+                  if last_cx >= prev2_cx + min_gap {
+                    out[out.length() - 1] = (n - 1, last_tv)
+                  }
+                }
+              }
+              out
+            }
+            sf::style_node(axis, fn() { ui::style(w=.Full, h=viz_fixed_len(18.0), pt=.S1) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            axis.each(at_once=true, drawn_ticks, fn(p) { p.0 }, fn(tw, p) {
+              let words = fn() {
+                let tv = p.get().1
+                if viz_interp(store, unit) == "ms" && tv >= 1.0e11 { fmt_md(tv) } else { viz_fmt_clean_double(tv) }
+              }
+              tw.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .width(.Is(Some(box_w)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .offset(.By(fn() {
+                let x = label_w() + gap + to_x(p.get().1) - box_w * 0.5
+                (sf::dclamp(x, 0.0, sf::dmax(0.0, room() - box_w)), 4.0)
+              }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+              sf::style_node(tw, fn() { ui::style(align=.ACenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              sf::read_words_node(tw, words, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          |> ignore
+        }
       }, loc="src/sfbase/viz_primitives.pion@stillfail")
-      |> ignore
     })
     |> ignore
   }, loc="src/sfbase/viz_primitives.pion@stillfail")

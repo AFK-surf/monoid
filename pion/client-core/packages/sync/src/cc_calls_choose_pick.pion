@@ -1194,6 +1194,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       // (by the key the page named it by as its first words were sent: the topic's `next`)
       let key = field("key")
       let (project, folder, cwd) = (cj_string(params, "project"), cj_string(params, "folder"), cj_string(params, "cwd"))
+      let folder_mode = Some(self.folder_scopes.contains(choose_scope_of(station)))
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
       let emit = fn(plan : ChooseCreatePlan) -> Unit {
@@ -1208,6 +1209,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
             project=project,
             folder=folder,
             cwd=cwd,
+            folder_mode=folder_mode,
           )
           ChooseCreatePlan::Fail(e) => protocol::CoreEvent::Err(id, e)
         }
@@ -1216,8 +1218,10 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
         // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
         let placed = if of_name == "new" && key.length() > 0 {
-          match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) {
-            Some(p) => Some(self.refresh_placement_target(choose_scope_of(station), p))
+          let scope_ws = choose_scope_of(station)
+          let eff_project = self.choose_effective_project(scope_ws, project, folder, folder_mode=folder_mode)
+          match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(scope_ws), project=eff_project) {
+            Some(p) => Some(self.refresh_placement_target(scope_ws, p))
             None => None
           }
         } else { None }
@@ -1244,7 +1248,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
             }
             Err(e) => ChooseCreatePlan::Fail(e)
           })
-        })
+        }, project=project, folder=folder, folder_mode=folder_mode)
       }, emit)
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
@@ -1262,7 +1266,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
-      }, ahead=present::cj_true(params, "ahead"))
+      }, ahead=present::cj_true(params, "ahead"), project=present::cj_text(params, "project"), folder=cj_string(params, "folder"))
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
     }
@@ -1410,9 +1414,9 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
 
 /// `newChat.create` once its station stands (cc_choose_place.pion): asked of `station` with `ask` by `key` (the topic's
 /// `next`, else one made now), looked at again where it waited (`write_refused`).
-fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None, cwd~ : Option[String] = None) -> protocol::CoreEvent {
+fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None, cwd~ : Option[String] = None, folder_mode~ : Option[Bool] = None) -> protocol::CoreEvent {
   let ws = choose_scope_of(station)
-  let ask = match self.choose_finalize_ask(ws, picked, project=project, folder=folder, cwd=cwd) {
+  let ask = match self.choose_finalize_ask(ws, picked, project=project, folder=folder, cwd=cwd, folder_mode=folder_mode) {
     Ok(a) => a
     Err(e) => return protocol::CoreEvent::Err(id, e)
   }

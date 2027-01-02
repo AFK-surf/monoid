@@ -1,0 +1,129 @@
+// Device-level voice call prefs (`voiceProvider`, `voiceConfig`): validation, shallow merge, null clearing, and
+// refusal of invalid values while leaving existing values untouched.
+
+import "effect"
+import "sql"
+
+fn vp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("voice_prefs_test: " + msg)
+  }
+}
+
+fn vp_wire(core : ClientCore, msg : String) -> String {
+  let mut out = match core.handle_wire(msg) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  for ev in core.drain_pending_wire_events() {
+    out = out + "\n" + ev.0
+  }
+  out
+}
+
+test "voiceProvider accepts codex, gemini, empty string, and null; refuses others" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-voice-provider") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-vp", "ws-vp/st1", rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+
+  vp_must(vp_wire(core, "{\"id\":1,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"codex\"}}").contains("\"ok\""), "codex accepted")
+  vp_must(vp_wire(core, "{\"id\":2,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"codex\""), "codex kept")
+  vp_must(vp_wire(core, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"gemini\"}}").contains("\"ok\""), "gemini accepted")
+  vp_must(vp_wire(core, "{\"id\":4,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"gemini\""), "gemini kept")
+  vp_must(vp_wire(core, "{\"id\":5,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"\"}}").contains("\"ok\""), "empty accepted")
+  vp_must(vp_wire(core, "{\"id\":6,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"\""), "empty kept")
+
+  let bad = [
+    "{\"voiceProvider\":\"openai\"}",
+    "{\"voiceProvider\":true}",
+    "{\"voiceProvider\":7}",
+  ]
+  let mut id = 10
+  for b in bad {
+    let err = vp_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":" + b + "}")
+    vp_must(err.contains("\"code\":\"invalid_params\""), b + " refused: " + err)
+    id += 1
+  }
+  vp_must(vp_wire(core, "{\"id\":20,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"\""), "preserved after bad writes")
+  vp_must(vp_wire(core, "{\"id\":21,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":null}}").contains("\"ok\""), "null clears")
+  vp_must(!vp_wire(core, "{\"id\":22,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\""), "cleared")
+}
+
+test "voiceConfig accepts flat string/bool/int entries, merges, clears, and rejects invalid shapes" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-voice-config") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-vc", "ws-vc/st1", rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+
+  let first = vp_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  vp_must(first.contains("\"voiceConfig\":{}"), "empty map default in topic")
+  vp_must(vp_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"voiceConfig\":{\"voice\":\"Puck\",\"model\":\"gemini-2.5-flash-native-audio-preview-12-2025\",\"barge.in\":true,\"rate\":16000}}}").contains("\"ok\""), "valid flat config accepted")
+  let got = vp_wire(core, "{\"id\":3,\"call\":\"prefs.get\",\"params\":{}}")
+  vp_must(got.contains("\"voice\":\"Puck\"") && got.contains("\"barge.in\":true") && got.contains("\"rate\":16000"), "merged values present: " + got)
+
+  let mut long_key = ""
+  for _ in 0..<81 {
+    long_key = long_key + "k"
+  }
+  let mut han43 = ""
+  for _ in 0..<43 {
+    han43 = han43 + "\u{5bc6}"
+  }
+  let mut full = ""
+  for i in 0..<33 {
+    full = full + (if i == 0 { "" } else { "," }) + "\"k" + i.to_string() + "\":\"v\""
+  }
+  let mut pad120 = ""
+  for _ in 0..<120 {
+    pad120 = pad120 + "x"
+  }
+  let mut over_2048 = ""
+  for i in 0..<18 {
+    over_2048 = over_2048 + (if i == 0 { "" } else { "," }) + "\"p" + i.to_string() + "\":\"" + pad120 + "\""
+  }
+  let bad = [
+    "{\"Voice\":\"Puck\"}",
+    "{\"a b\":\"v\"}",
+    "{\"" + long_key + "\":\"v\"}",
+    "{\"ratio\":1.5}",
+    "{\"nested\":{\"a\":1}}",
+    "{\"arr\":[\"a\"]}",
+    "{\"text\":\"" + han43 + "\"}",
+    "{" + full + "}",
+    "{\"api_key\":\"sk-123\"}",
+    "{\"access.token\":\"tok-123\"}",
+    "{\"client_secret\":\"sec-123\"}",
+    "{\"password\":\"pw-123\"}",
+    "{\"auth_header\":\"bearer\"}",
+    "{" + over_2048 + "}",
+    "\"Puck\"",
+  ]
+  let mut id = 10
+  for b in bad {
+    let err = vp_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"voiceConfig\":" + b + "}}")
+    vp_must(err.contains("\"code\":\"invalid_params\""), b + " refused: " + err)
+    id += 1
+  }
+  let still = vp_wire(core, "{\"id\":30,\"call\":\"prefs.get\",\"params\":{}}")
+  vp_must(still.contains("\"voice\":\"Puck\""), "kept after refused writes")
+
+  let mut han42 = ""
+  for _ in 0..<42 {
+    han42 = han42 + "\u{5bc6}"
+  }
+  vp_must(vp_wire(core, "{\"id\":31,\"call\":\"prefs.set\",\"params\":{\"voiceConfig\":{\"note\":\"" + han42 + "\"}}}").contains("\"ok\""), "126 UTF-8 bytes accepted")
+  vp_must(vp_wire(core, "{\"id\":32,\"call\":\"prefs.set\",\"params\":{\"voiceConfig\":{\"voice\":null,\"note\":null,\"barge.in\":null,\"rate\":null}}}").contains("\"ok\""), "null deletes keys")
+  let left = vp_wire(core, "{\"id\":33,\"call\":\"prefs.get\",\"params\":{}}")
+  vp_must(!left.contains("\"voice\":\"Puck\"") && left.contains("\"model\":\"gemini-2.5-flash-native-audio-preview-12-2025\""), "only cleared keys removed: " + left)
+}

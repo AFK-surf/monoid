@@ -423,8 +423,9 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
   core.push_order = dev.core.push_order
   // (one record of what this phone's adb took back for the device, the primary's: `cc_adb_slots.pion`)
   core.adb_share_device(dev.core)
-  // (one runner of speech-to-text on this device, the primary's: its limit of sessions at once the device's)
+  // (one runner of speech-to-text and voice calls on this device, the primary's: its limit of sessions at once the device's)
   core.stt_device_share(dev.core)
+  core.voice_device_share(dev.core)
   // (one keeper of the person's sign-ins to plugins, the primary's: each record has one writer)
   core.plugin_net_share(dev.core)
   core.push_address = dev.core.push_address

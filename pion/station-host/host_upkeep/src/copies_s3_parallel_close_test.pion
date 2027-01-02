@@ -1,0 +1,320 @@
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+fn s3pc_handle(s3 : S3Backup) -> CopiesHandle {
+  CopiesHandle::{
+    keeper_views: Mutex::new(Map::new()),
+    store_stop: CloudStoreStop::new(),
+    s3: s3,
+    wake: Channel::new(1),
+    woken: AtomicInt::new(0),
+    said: Mutex::new([]),
+    replies: Mutex::new([]),
+    stop: AtomicInt::new(0),
+    deleting: Mutex::new([0]),
+    deletion_until_us: Mutex::new(0L),
+    deletion_stamps: Mutex::new(""),
+    deletion_drained: Channel::new(1),
+    stop_token: host_runtime::CancelToken::new(),
+    disk_low: AtomicInt::new(0),
+    peers: host_mesh::PeerQueue::new(),
+    answers: host_mesh::ReplyQueue::new(128),
+    roster_latch: host_mesh::RosterLatch::new(),
+    roster_dirty: AtomicInt::new(0),
+    chats: ChatReads::new(),
+    prunes: CopyPrunes::new(),
+    history: s3.history,
+    restarts: Channel::new(1),
+    writes: kept_write_gate_new(),
+    traces: host_runtime::BoundedChan::new(1),
+    overview_state: copies_overview_state_new(),
+  }
+}
+
+// When no worker consumed the buffered wake signal sent by `begin_close(false)`, closing `wake`
+// yields `Ok(Some(true))` first and `Ok(None)` second.
+fn s3pc_assert_wake_closed_after_notify(s3 : S3Backup) -> Unit {
+  match s3.wake.recv_timeout(0L) {
+    Ok(Some(true)) => ()
+    _ => panic("buffered wake signal must appear before EOF")
+  }
+  match s3.wake.recv_timeout(0L) {
+    Ok(None) => ()
+    _ => panic("wake must be closed after buffered signal")
+  }
+}
+
+test "S3 begin_close(handover=false) wakes the worker and returns without blocking or cancelling" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-begin")
+  let s3 = s3hc_backup(data)
+  let token = s3hc_token(s3)
+  s3hc_sample(s3)
+  let worker_woken : Channel[Bool] = Channel::new(1)
+  let release_worker : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let got = s3.wake.recv_timeout(5000L)
+      let ok = got == Ok(Some(true)) && s3.closed.load() == 1
+      let _ = worker_woken.send(ok)
+      let released = release_worker.recv_timeout(5000L)
+      debug_assert(released.is_ok(), "release_worker timed out")
+      s3.drained.close()
+    })
+    let began = clock_monotonic_us()
+    s3.begin_close(handover=false)
+    let took_ms = (clock_monotonic_us() - began) / 1000L
+    debug_assert(took_ms < 500L, "begin_close blocked: " + took_ms.to_string() + " ms")
+    debug_assert(s3.closed.load() == 1, "closed == 1")
+    debug_assert(s3.woken.load() == 1, "worker notified")
+    debug_assert(!host_runtime::cancelled(token), "sync stays uncancelled")
+    debug_assert(s3hc_sampled().is_some(), "sampler stays until finish_close")
+    let woke_ok = worker_woken.recv_timeout(5000L)
+    debug_assert(woke_ok == Ok(Some(true)), "worker woke with closed == 1")
+    let _ = release_worker.send(())
+    s3.finish_close(wait_ms=2000L)
+  })
+  debug_assert(s3.closed.load() == 3, "closed == 3 after finish_close")
+  debug_assert(!host_runtime::cancelled(token), "drained worker was not cancelled")
+  match s3.wake.recv_timeout(0L) {
+    Ok(None) => ()
+    _ => panic("wake must be closed after finish_close")
+  }
+  debug_assert(s3hc_sampled().is_none(), "sampler cleared after finish_close")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 finish_close skips cancel when already drained including wait_ms <= 0" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-drained")
+  for wait_ms in [10000L, 0L, -5L] {
+    let s3 = s3hc_backup(data)
+    let token = s3hc_token(s3)
+    s3hc_sample(s3)
+    s3.begin_close(handover=false)
+    s3.drained.close()
+    let began = clock_monotonic_us()
+    s3.finish_close(wait_ms=wait_ms)
+    let took_ms = (clock_monotonic_us() - began) / 1000L
+    debug_assert(took_ms < 500L, "drained finish_close waited: " + took_ms.to_string() + " ms")
+    debug_assert(s3.closed.load() == 3, "closed == 3")
+    debug_assert(!host_runtime::cancelled(token), "drained worker must not be cancelled")
+    s3pc_assert_wake_closed_after_notify(s3)
+    debug_assert(s3hc_sampled().is_none(), "sampler cleared")
+  }
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 finish_close cancels after remaining budget and repeat calls are idempotent" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-timeout")
+  let s3 = s3hc_backup(data)
+  let token = s3hc_token(s3)
+  s3hc_sample(s3)
+  s3.begin_close(handover=false)
+  let began = clock_monotonic_us()
+  s3.finish_close(wait_ms=30L)
+  let took_ms = (clock_monotonic_us() - began) / 1000L
+  debug_assert(took_ms >= 20L && took_ms < 2000L, "finish_close wait out of bounds: " + took_ms.to_string() + " ms")
+  debug_assert(s3.closed.load() == 3, "closed == 3 after timeout")
+  debug_assert(host_runtime::cancelled(token), "undrained worker cancelled after timeout")
+  s3pc_assert_wake_closed_after_notify(s3)
+  debug_assert(s3hc_sampled().is_none(), "sampler cleared")
+  let repeat_began = clock_monotonic_us()
+  s3.finish_close(wait_ms=10000L)
+  let repeat_ms = (clock_monotonic_us() - repeat_began) / 1000L
+  debug_assert(repeat_ms < 500L, "repeat finish_close re-waited: " + repeat_ms.to_string() + " ms")
+  debug_assert(s3.closed.load() == 3 && s3hc_sampled().is_none(), "repeat preserves closed == 3 and cleared sampler")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 finish_close with wait_ms <= 0 cancels undrained worker at once" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-zero")
+  for wait_ms in [0L, -10L] {
+    let s3 = s3hc_backup(data)
+    let token = s3hc_token(s3)
+    s3hc_sample(s3)
+    s3.begin_close(handover=false)
+    let began = clock_monotonic_us()
+    s3.finish_close(wait_ms=wait_ms)
+    let took_ms = (clock_monotonic_us() - began) / 1000L
+    debug_assert(took_ms < 500L, "zero-budget finish_close waited: " + took_ms.to_string() + " ms")
+    debug_assert(s3.closed.load() == 3, "closed == 3")
+    debug_assert(host_runtime::cancelled(token), "undrained worker cancelled immediately")
+    s3pc_assert_wake_closed_after_notify(s3)
+    debug_assert(s3hc_sampled().is_none(), "sampler cleared")
+  }
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 handover close cancels at once, upgrades cold stop, never downgrades, and repeats idempotently" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-handover")
+  let s1 = s3hc_backup(data)
+  let t1 = s3hc_token(s1)
+  s3hc_sample(s1)
+  s1.begin_close(handover=true)
+  debug_assert(s1.closed.load() == 2 && s1.woken.load() == 0, "handover closes without wake")
+  debug_assert(host_runtime::cancelled(t1) && s3hc_sampled().is_none(), "handover cancels and leaves sampler")
+  match s1.wake.recv_timeout(0L) {
+    Ok(None) => ()
+    _ => panic("handover wake must close empty")
+  }
+  s1.begin_close(handover=false)
+  debug_assert(s1.closed.load() == 2 && s1.woken.load() == 0, "cold stop must not downgrade handover")
+  let repeat_began = clock_monotonic_us()
+  s1.finish_close(wait_ms=10000L)
+  let repeat_ms = (clock_monotonic_us() - repeat_began) / 1000L
+  debug_assert(repeat_ms < 500L, "handover finish_close waited: " + repeat_ms.to_string() + " ms")
+
+  let s2 = s3hc_backup(data)
+  let t2 = s3hc_token(s2)
+  s3hc_sample(s2)
+  s2.begin_close(handover=false)
+  debug_assert(s2.closed.load() == 1 && !host_runtime::cancelled(t2), "cold stop begins uncancelled")
+  s2.begin_close(handover=true)
+  debug_assert(s2.closed.load() == 2 && host_runtime::cancelled(t2), "handover upgrades cold stop")
+  s3pc_assert_wake_closed_after_notify(s2)
+  debug_assert(s3hc_sampled().is_none(), "sampler cleared after handover upgrade")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "CopiesHandle::stop(wait_s3=false) defers S3 wait until follow-up stop or finish_s3_close" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-handle")
+  let s1 = s3hc_backup(data)
+  let t1 = s3hc_token(s1)
+  s3hc_sample(s1)
+  let h1 = s3pc_handle(s1)
+  h1.stop(handover=false, wait_s3=false)
+  debug_assert(s1.closed.load() == 1 && s1.woken.load() == 1 && !host_runtime::cancelled(t1), "deferred cold stop signalled")
+  debug_assert(s3hc_sampled().is_some(), "sampler kept until finish_s3_close")
+  match s1.wake.recv_timeout(0L) {
+    Ok(Some(true)) => ()
+    _ => panic("wake signal must remain readable before finish")
+  }
+  s1.drained.close()
+  h1.stop()
+  debug_assert(s1.closed.load() == 3 && !host_runtime::cancelled(t1) && s3hc_sampled().is_none(), "follow-up default stop finishes S3 close")
+  match s1.wake.recv_timeout(0L) {
+    Ok(None) => ()
+    _ => panic("wake must be closed after follow-up stop")
+  }
+
+  let s2 = s3hc_backup(data)
+  let t2 = s3hc_token(s2)
+  s3hc_sample(s2)
+  let h2 = s3pc_handle(s2)
+  h2.stop(handover=false, wait_s3=false)
+  h2.finish_s3_close(wait_ms=0L)
+  debug_assert(s2.closed.load() == 3 && host_runtime::cancelled(t2) && s3hc_sampled().is_none(), "finish_s3_close(0) cancels undrained")
+
+  let s3 = s3hc_backup(data)
+  let t3 = s3hc_token(s3)
+  s3hc_sample(s3)
+  let h3 = s3pc_handle(s3)
+  h3.stop(handover=false, wait_s3=false)
+  h3.stop(handover=true, wait_s3=false)
+  debug_assert(s3.closed.load() == 2 && host_runtime::cancelled(t3) && s3hc_sampled().is_none(), "follow-up handover upgrades")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 cold close keeps exports open until finish_close completes" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-exports")
+  let s3 = s3hc_backup(data)
+  let token = s3hc_token(s3)
+  s3hc_sample(s3)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(2)
+  let served : Channel[Bool] = Channel::new(1)
+  let worker_ok : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match exports.recv() {
+        Some(ask) => {
+          let _ = ask.reply.send(Ok("{\"ok\":true}"))
+          let _ = served.send(true)
+        }
+        None => { let _ = served.send(false) }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let woken = s3.wake.recv_timeout(5000L)
+      let reply_ch : Channel[Result[String, String]] = Channel::new(1)
+      let sent = woken == Ok(Some(true)) && s3.closed.load() == 1 && exports.send(ExportAsk::{ line: "{\"type\":\"ping\"}", reply: reply_ch })
+      let got_ok = sent && reply_ch.recv_timeout(5000L) == Ok(Some(Ok("{\"ok\":true}")))
+      let _ = worker_ok.send(got_ok)
+      s3.drained.close()
+    })
+    s3.begin_close(handover=false)
+    s3.finish_close(wait_ms=2000L)
+    exports.close()
+  })
+  let served_ok = served.recv_timeout(0L)
+  let worker_reply_ok = worker_ok.recv_timeout(0L)
+  debug_assert(served_ok == Ok(Some(true)), "exports served ask during cold close")
+  debug_assert(worker_reply_ok == Ok(Some(true)), "worker received export reply before drain")
+  debug_assert(s3.closed.load() == 3 && !host_runtime::cancelled(token), "drained without cancel")
+  debug_assert(s3hc_sampled().is_none(), "sampler cleared")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 finish_close still waits for drain after reconfigure pre-cancels running token" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3pc-reconfig")
+  // Part 1: undrained pre-cancelled backup must actually wait the timeout (never short-circuit) and settle to 3.
+  let s1 = s3hc_backup(data)
+  let t1 = s3hc_token(s1)
+  s3hc_sample(s1)
+  s1.reconfigure()
+  debug_assert(s1.closed.load() == 0 && host_runtime::cancelled(t1), "reconfigure cancels while closed == 0")
+  s1.begin_close(handover=false)
+  debug_assert(s1.closed.load() == 1, "closed == 1 after begin_close")
+  let wait_began = clock_monotonic_us()
+  s1.finish_close(wait_ms=25L)
+  let wait_ms = (clock_monotonic_us() - wait_began) / 1000L
+  debug_assert(wait_ms >= 15L && wait_ms < 2000L, "pre-cancelled undrained finish_close wait out of bounds: " + wait_ms.to_string() + " ms")
+  debug_assert(s1.closed.load() == 3 && s3hc_sampled().is_none(), "closed == 3 and sampler cleared after timeout")
+  s3pc_assert_wake_closed_after_notify(s1)
+  let r1_began = clock_monotonic_us()
+  s1.finish_close(wait_ms=10000L)
+  let r1_ms = (clock_monotonic_us() - r1_began) / 1000L
+  debug_assert(r1_ms < 500L, "repeat finish_close re-waited: " + r1_ms.to_string() + " ms")
+
+  // Part 2: draining worker after reconfigure pre-cancel finishes cleanly without relying on a timing lower bound.
+  let s2 = s3hc_backup(data)
+  let t2 = s3hc_token(s2)
+  s3hc_sample(s2)
+  s2.reconfigure()
+  debug_assert(s2.closed.load() == 0 && host_runtime::cancelled(t2), "part 2 reconfigure cancels while closed == 0")
+  let drained_flag = AtomicInt::new(0)
+  let worker_woken : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let got_wake = s2.wake.recv_timeout(5000L)
+      let _ = worker_woken.send(got_wake == Ok(Some(true)))
+      drained_flag.store(1)
+      s2.drained.close()
+    })
+    s2.begin_close(handover=false)
+    let woke_ok = worker_woken.recv_timeout(5000L)
+    debug_assert(woke_ok == Ok(Some(true)), "worker woke")
+    let began = clock_monotonic_us()
+    s2.finish_close(wait_ms=2000L)
+    let took_ms = (clock_monotonic_us() - began) / 1000L
+    debug_assert(drained_flag.load() == 1, "finish_close waited for worker drain despite pre-cancelled token")
+    debug_assert(took_ms < 2000L, "finish_close wait exceeded budget: " + took_ms.to_string() + " ms")
+  })
+  debug_assert(s2.closed.load() == 3 && s3hc_sampled().is_none(), "part 2 closed == 3 and sampler cleared")
+  match s2.wake.recv_timeout(0L) {
+    Ok(None) => ()
+    _ => panic("wake must be closed")
+  }
+  let r2_began = clock_monotonic_us()
+  s2.finish_close(wait_ms=10000L)
+  let r2_ms = (clock_monotonic_us() - r2_began) / 1000L
+  debug_assert(r2_ms < 500L, "part 2 repeat finish_close re-waited: " + r2_ms.to_string() + " ms")
+  let _ = remove_tree_under_root(parent, data)
+}

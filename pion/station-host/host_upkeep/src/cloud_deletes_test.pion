@@ -80,3 +80,129 @@ test "backup removal: a wake queues another deletion behind the first request's 
   db.close()
   ca_cleanup(rig.root)
 }
+
+test "backup removal: stop wakes delete worker immediately when idle and on retry deadline" (w : World) {
+  station_sys::set_world(w)
+  while DELETE_WAKE.try_recv() is Ok(Some(_)) {}
+  // Idle (wait < 0): blocks in recv_unless(stop) until stop is cancelled.
+  {
+    let rig = CaRig::new_disk()
+    let root = rig.root
+    let stop = host_runtime::CancelToken::new()
+    let entered : Channel[Int64] = Channel::new(1)
+    let done : Channel[Bool] = Channel::new(1)
+    let mut elapsed_ms = -1L
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let worker = worker_archive(w, root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, false)
+        drain_deletes_until(w, stop, worker, before_wait=fn(wait : Int64) {
+          let _ = entered.try_send(wait)
+        })
+        let _ = done.send(true)
+      })
+      debug_assert(entered.recv_timeout(5000L) is Ok(Some(-1L)), "delete worker reached idle wait")
+      let t0 = clock_monotonic_us()
+      host_runtime::cancel(stop)
+      debug_assert(done.recv_timeout(5000L) is Ok(Some(true)), "delete worker exited on cancel")
+      elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    })
+    io_eprintln(w, "cloud_deletes idle stop wake ms=" + elapsed_ms.to_string())
+    debug_assert(elapsed_ms >= 0L && elapsed_ms < 200L, "idle cancel waited too long: " + elapsed_ms.to_string() + "ms")
+    rig.db.close()
+    ca_cleanup(root)
+  }
+  // Retry deadline (wait > 0): blocks in recv_until(stop, rem) and still wakes immediately on stop.
+  {
+    let rig = CaRig::new_disk()
+    let root = rig.root
+    let cfg = ca_backup_cfg(true, true, 15, "kept", owner="ws")
+    let s3_json = "{\"workspaceBackups\":{\"s3\":{\"ws\":[{\"id\":\"r2\",\"name\":\"test\",\"bucket\":\"kept\",\"endpoint\":\"http://127.0.0.1:9\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CA_ORIGIN + "\"}]}}}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", s3_json.to_bytes()), "write config.json")
+    let _ = station_sys::mkdir_p(root + "/mesh")
+    let cloud_json = "{\"station\":\"" + CA_ORIGIN + "\",\"workspace\":\"ws\",\"joined\":[\"ws\"]}"
+    debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_json.to_bytes()), "write cloud.json")
+    let stop = host_runtime::CancelToken::new()
+    let store = station_store::Store::{ db: rig.db, path: root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
+    let routes = delete_routes(CA_ORIGIN, "ws", [], cfg)
+    cb_run(rig.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) " +
+      "VALUES('retry','ember','thread','claude','cc','/w','retry',11,11,'ws')")
+    debug_assert(store.delete_session("retry", routes=Some(routes), now=25L) is Ok(true), "delete retry")
+    wake_cloud_deletes()
+    let retry_entered : Channel[Int64] = Channel::new(1)
+    let done : Channel[Bool] = Channel::new(1)
+    let mut elapsed_ms = -1L
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let base = worker_archive(w, root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, false)
+        let failing = ca_archive(CloudArchiveConfig::{
+          ..base.cfg,
+          send: fn(_m, _u, _h, _b) { Err("offline") },
+        })
+        drain_deletes_until(w, stop, failing, before_wait=fn(wait : Int64) {
+          if wait > 0L { let _ = retry_entered.try_send(wait) }
+        })
+        let _ = done.send(true)
+      })
+      let waited = match retry_entered.recv_timeout(5000L) {
+        Ok(Some(v)) => v
+        _ => panic("delete worker did not enter retry wait")
+      }
+      debug_assert(waited >= 1000L, "expected retry wait >= 1000ms, got " + waited.to_string())
+      let t0 = clock_monotonic_us()
+      host_runtime::cancel(stop)
+      debug_assert(done.recv_timeout(5000L) is Ok(Some(true)), "delete worker exited on cancel during retry wait")
+      elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    })
+    io_eprintln(w, "cloud_deletes retry stop wake ms=" + elapsed_ms.to_string())
+    debug_assert(elapsed_ms >= 0L && elapsed_ms < 200L, "retry cancel waited too long: " + elapsed_ms.to_string() + "ms")
+    rig.db.close()
+    ca_cleanup(root)
+  }
+  while DELETE_WAKE.try_recv() is Ok(Some(_)) {}
+}
+
+test "cloud archive: stop wakes cloud_back immediately when idle and with gated kick" (w : World) {
+  station_sys::set_world(w)
+  cloud_archive_gate_reset_for_test()
+  for gated in [false, true] {
+    let rig = CaRig::new_disk()
+    let root = rig.root
+    if gated {
+      let s3_json = "{\"workspaceBackups\":{\"s3\":{\"ws\":[{\"id\":\"r2\",\"name\":\"test\",\"bucket\":\"kept\",\"endpoint\":\"http://127.0.0.1:9\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CA_ORIGIN + "\"}]}}}"
+      debug_assert(station_sys::write_file_atomic(root + "/config.json", s3_json.to_bytes()), "write config.json")
+      let _ = station_sys::mkdir_p(root + "/mesh")
+      let cloud_json = "{\"station\":\"" + CA_ORIGIN + "\",\"workspace\":\"ws\",\"joined\":[\"ws\"]}"
+      debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud_json.to_bytes()), "write cloud.json")
+      CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear(); ks.push(clock_now_ms(w)) })
+    } else {
+      CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear() })
+    }
+    MANUAL_WAKE.with_lock(fn(fs) { fs.clear() })
+    let stop = host_runtime::CancelToken::new()
+    let store = CloudStoreStop::new(stop=Some(stop))
+    let entered : Channel[Bool] = Channel::new(1)
+    let done : Channel[Bool] = Channel::new(1)
+    let mut elapsed_ms = -1L
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        run_cloud_back_on(w, root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, None, fn() -> Unit {}, store, before_wait=fn(has_kick : Bool) {
+          if has_kick == gated { let _ = entered.try_send(has_kick) }
+        })
+        let _ = done.send(true)
+      })
+      debug_assert(entered.recv_timeout(5000L) is Ok(Some(gated)), "cloud_back reached wait gated=" + gated.to_string())
+      let t0 = clock_monotonic_us()
+      host_runtime::cancel(stop)
+      debug_assert(done.recv_timeout(5000L) is Ok(Some(true)), "cloud_back exited on cancel gated=" + gated.to_string())
+      elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    })
+    io_eprintln(w, "cloud_back stop wake gated=" + gated.to_string() + " ms=" + elapsed_ms.to_string())
+    debug_assert(elapsed_ms >= 0L && elapsed_ms < 200L, "cloud_back cancel waited too long: " + elapsed_ms.to_string() + "ms")
+    CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear() })
+    MANUAL_WAKE.with_lock(fn(fs) { fs.clear() })
+    CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear() })
+    rig.db.close()
+    ca_cleanup(root)
+  }
+  cloud_archive_gate_reset_for_test()
+}

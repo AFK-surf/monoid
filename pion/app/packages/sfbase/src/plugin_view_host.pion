@@ -148,6 +148,8 @@ pub struct PluginView {
   mut data_rev : Int64
   /// Last `Effect::UiQuery` object requested by a `views.chat_list` plugin.
   mut data_query : proto::Json
+  /// Last trimmed host search string sent to `chatListPluginData` (cursor reset on change).
+  mut last_host_search : String
   /// Whether `data_query` has ever been set since the last reset (distinguishes first query from `{cursor:...}`).
   mut has_query : Bool
   /// Reactive bump signal incremented whenever `data_query` changes.
@@ -204,6 +206,9 @@ pub struct PluginView {
   /// Stable host content width/height reported to `views.chat_list` (avoids per-frame animation calls).
   pub host_layout_w : signals::Signal[Int]
   pub host_layout_h : signals::Signal[Int]
+  /// Shell mount token that currently owns `host_layout_w`/`host_layout_h`, so unmounting clears only its own measurements.
+  pub mut host_layout_owner : Int
+  pub mut host_layout_owner_seq : Int
   /// Generation counter bumped whenever auth lookups are cancelled (stop/clear/reload/leave).
   pub mut auth_gen : Int
   /// Monotonic ID counter for pending cross-slot `query.key` authorization lookups.
@@ -343,6 +348,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     on_event: Option::None,
     active_lane: signals::signal(""),
     chat_slot: Option::None,
+    chat_ui: viz_chat_ui_new(),
   }
   let v = PluginView::{
     key,
@@ -379,6 +385,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     logs: [],
     data_rev: 0L,
     data_query: proto::obj([]),
+    last_host_search: "",
     has_query: false,
     data_query_ver: signals::signal(0),
     last_data_sig: "",
@@ -411,6 +418,8 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     follow_seq: signals::signal(0),
     host_layout_w: signals::signal(0),
     host_layout_h: signals::signal(0),
+    host_layout_owner: 0,
+    host_layout_owner_seq: 0,
     auth_gen: 0,
     auth_lookup_seq: 0,
     auth_stops: [],
@@ -424,12 +433,18 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     on_lane_report: Option::None,
     on_lane_notify: Option::None,
   }
-  store.on_event = Some(fn(ev) {
-    plugin_view_event(v, ev, plugin_pages_pressed(v))
-  })
+  plugin_view_bind_event_cb(v)
   plugin_views.push(v)
   plugin_views_ver.set(plugin_views_ver.untracked() + 1)
   v
+}
+
+///|
+/// Ensure `v.store.on_event` forwards widget events to `plugin_view_event` (cleared on stop/unmount to break RC cycles).
+pub fn plugin_view_bind_event_cb(v : PluginView) -> Unit {
+  v.store.on_event = Some(fn(ev) {
+    plugin_view_event(v, ev, plugin_pages_pressed(v))
+  })
 }
 
 ///|
@@ -502,6 +517,7 @@ fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = f
   v.last_data_sig = ""
   if clear_query {
     v.data_query = proto::obj([])
+    v.last_host_search = ""
     v.has_query = false
   }
   if clear_data_failed {
@@ -510,7 +526,9 @@ fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = f
   v.store.active_lane.set("")
   v.host_rows.clear()
   if clear_callbacks {
+    v.last_host_search = ""
     v.live_chats.clear()
+    viz_chat_ui_reset(v.store.chat_ui)
   }
   if v.authorized_chats.length() > 0 || v.authorized_chats_sig != "" {
     v.authorized_chats.clear()
@@ -542,6 +560,8 @@ fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = f
     v.on_reveal_x = Option::None
     v.on_lane_report = Option::None
     v.on_lane_notify = Option::None
+    v.store.chat_slot = Option::None
+    v.store.on_event = Option::None
   }
 }
 
@@ -640,6 +660,9 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
       v.state.set(PluginViewState::Loading)
     }
     plugin_view_reset_chat_list_state(v, clear_callbacks=true, clear_query=false, clear_split=false, clear_data_failed=false)
+    v.host_layout_owner = 0
+    if v.host_layout_w.untracked() != 0 { v.host_layout_w.set(0) }
+    if v.host_layout_h.untracked() != 0 { v.host_layout_h.set(0) }
     if v.inst is Some(_) {
       plugin_view_drop(v)
       v.released = v.bytes is Some(_)
@@ -676,6 +699,7 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
       v.tree = Option::None
       v.last_data_sig = ""
       v.data_query = proto::obj([])
+      v.last_host_search = ""
       v.has_query = false
       v.data_topic_failed = false
       v.host_rows.clear()
@@ -817,7 +841,8 @@ pub fn plugin_view_retry(v : PluginView, win_w? : Int, win_h? : Int) -> Unit {
         let eff_h = if wh > 0 { wh } else { 800 }
         match plugin_chat_list_data_budget(v, eff_w, eff_h, eff_w < 720) {
           Ok(budget) => {
-            let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget)
+            let hs = v.store.chat_ui.search_text.untracked().trim()
+            let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget, host_search=hs)
             (src.refresh)(dname, dparams)
           }
           Err(_) => ()

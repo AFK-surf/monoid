@@ -17,15 +17,36 @@ import { productHere } from "./here.ts";
 
 export const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 export type Lang = (typeof LANGS)[number];
-type Words = Record<string, string | { one?: string; other: string }>;
+export type Words = Record<string, string | { one?: string; other: string }>;
+
+/** Copies `from`'s own entries into `into`, each plural a copy of its own, so changing `from` later changes nothing here. */
+function addWords(into: Words, from: Words | undefined): Words {
+  for (const key of Object.keys(from ?? {})) {
+    const found = from![key]!;
+    into[key] = typeof found === "string" ? found : { ...found };
+  }
+  return into;
+}
+
+/** A language's words, with no prototype: a key named like an Object member (`__proto__`, `toString`) is only a key. */
+const wordsOf = (...parts: object[]): Words => parts.reduce<Words>((into, part) => addWords(into, part as Words), Object.create(null));
 
 const CATALOG: Record<Lang, Words> = {
-  zh: { ...zhCommon, ...zhCloud } as Words,
-  "zh-TW": { ...zhTwCommon, ...zhTwCloud } as Words,
-  en: { ...enCommon, ...enCloud } as Words,
-  ja: { ...jaCommon, ...jaCloud } as Words,
-  ko: { ...koCommon, ...koCloud } as Words,
+  zh: wordsOf(zhCommon, zhCloud),
+  "zh-TW": wordsOf(zhTwCommon, zhTwCloud),
+  en: wordsOf(enCommon, enCloud),
+  ja: wordsOf(jaCommon, jaCloud),
+  ko: wordsOf(koCommon, koCloud),
 };
+
+/**
+ * Adds a downstream cloud's own words to the catalog, in each language it has them: a key it names again takes its
+ * words (so adding the same words twice changes nothing), and `tr` reads them as the catalog's own. Called as a
+ * downstream cloud's modules load, before any request is answered.
+ */
+export function extendCatalog(extra: Partial<Record<Lang, Words>>): void {
+  for (const lang of LANGS) addWords(CATALOG[lang], extra[lang]);
+}
 
 export function isLang(v: unknown): v is Lang {
   return typeof v === "string" && (LANGS as readonly string[]).includes(v);

@@ -76,6 +76,7 @@ pub enum TypedView {
   AgentRates(TypedAgentRatesView)
   Releases(TypedReleasesView)
   SttSession(TypedSttSessionView)
+  VoiceSession(TypedVoiceSessionView)
   ChatSubchats(TypedChatSubchatsView)
   TerminalCard(TypedTerminalCardView)
   AdbCard(TypedAdbCardView)
@@ -121,6 +122,26 @@ pub enum TypedView {
   Lock(TypedLockView)
   Plugins(TypedPluginsView)
   Plugin(TypedPluginView)
+  Way(TypedWayView)
+  Draft(TypedDraftView)
+  LinkPreview(TypedLinkPreviewView)
+  Resources(TypedResourcesView)
+  Net(TypedNetView)
+  MachineLogins(TypedMachineLoginsView)
+  MachineLogin(TypedMachineLoginShown)
+  MachineLoginScreen(TypedMachineLoginScreenView)
+  LoginSessions(TypedLoginSessionsView)
+  StationSearch(TypedStationSearchView)
+  Letters(TypedLettersView)
+  Session(TypedSessionDetailView)
+  Sessions(TypedSessionsView)
+  Jobs(TypedJobsView)
+  Link(TypedLink)
+  Thread(TypedChatThread)
+  Screens(TypedScreensView)
+  Memory(TypedStationMemory)
+  StationResources(TypedStationResourcesView)
+  Workspace(TypedWorkspaceView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -160,16 +181,36 @@ pub impl json::WriteJson for BusJson {
   }
 }
 
+/// Reads any JSON number preserving its exact source token text (`repr`) on the first pass.
+/// Fast path uses `read_int_in` (zero allocations for exact Int64); floats, exponents, and out-of-range
+/// integers extract the raw slice embedded in `DecodeError.reason` (`std/json/stream.pion:1086,1158`).
+fn read_exact_num_raw(r : json::Reader) -> Result[(Double, String), json::DecodeError] {
+  match r.read_int_in(1L, 9223372036854775807L, "Int64") {
+    Ok(v) => Ok((v.to_double(), v.to_string()))
+    Err(e) => {
+      let fpfx = "expected integer (Int64), found number `"
+      let rpfx = "number `"
+      let rsfx = "` is out of range for Int64"
+      let raw = if e.reason.starts_with(fpfx) && e.reason.ends_with("`") {
+        e.reason.slice(fpfx.length(), e.reason.length() - 1)
+      } else if e.reason.starts_with(rpfx) && e.reason.ends_with(rsfx) {
+        e.reason.slice(rpfx.length(), e.reason.length() - rsfx.length())
+      } else {
+        return Err(e)
+      }
+      let d = r.read_double()?
+      Ok((d, raw))
+    }
+  }
+}
+
 pub impl json::FromJson for BusJson {
   fn read_json(r : json::Reader) -> Result[BusJson, json::DecodeError] {
     match r.peek()? {
       json::ValueKind::Null => { r.expect_null()?; Ok(BUS_NULL) }
       json::ValueKind::Bool => Ok(if r.read_bool()? { BUS_TRUE } else { BUS_FALSE })
       json::ValueKind::Number => {
-        let d = r.read_double()?
-        let repr = if d.is_finite() && d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
-          d.to_int64().to_string()
-        } else { "" }
+        let (d, repr) = read_exact_num_raw(r)?
         Ok(BusJson::Num(d, repr))
       }
       json::ValueKind::String => {
@@ -433,14 +474,6 @@ pub fn chat_item_to_json(row : TypedChatItem) -> String {
   strip_null_fields_keeping(json::to_string(row), [], [])
 }
 
-pub fn chat_moving_to_json(m : TypedChatMoving) -> String {
-  strip_null_fields_keeping(json::to_string(m), [], [])
-}
-
-pub fn move_failed_to_json(f : TypedMoveFailed) -> String {
-  strip_null_fields_keeping(json::to_string(f), [], [])
-}
-
 /// Decode a `TypedChatItem` directly from JSON text (SQLite `chat_row.sent`), without building a `base_codec::Json` tree.
 pub fn chat_item_from_json(text : String) -> Option[TypedChatItem] {
   let got : Result[TypedChatItem, json::DecodeError] = json::from_str(text)
@@ -651,6 +684,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AgentRates(x), TypedView::AgentRates(y)) => x == y
     (TypedView::Releases(x), TypedView::Releases(y)) => x == y
     (TypedView::SttSession(x), TypedView::SttSession(y)) => x == y
+    (TypedView::VoiceSession(x), TypedView::VoiceSession(y)) => x == y
     (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
     (TypedView::TerminalCard(x), TypedView::TerminalCard(y)) => x == y
     (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
@@ -696,6 +730,26 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Lock(x), TypedView::Lock(y)) => x == y
     (TypedView::Plugins(x), TypedView::Plugins(y)) => x == y
     (TypedView::Plugin(x), TypedView::Plugin(y)) => x == y
+    (TypedView::Way(x), TypedView::Way(y)) => x == y
+    (TypedView::Draft(x), TypedView::Draft(y)) => x == y
+    (TypedView::LinkPreview(x), TypedView::LinkPreview(y)) => x == y
+    (TypedView::Resources(x), TypedView::Resources(y)) => x == y
+    (TypedView::Net(x), TypedView::Net(y)) => x == y
+    (TypedView::MachineLogins(x), TypedView::MachineLogins(y)) => x == y
+    (TypedView::MachineLogin(x), TypedView::MachineLogin(y)) => x == y
+    (TypedView::MachineLoginScreen(x), TypedView::MachineLoginScreen(y)) => x == y
+    (TypedView::LoginSessions(x), TypedView::LoginSessions(y)) => x == y
+    (TypedView::StationSearch(x), TypedView::StationSearch(y)) => x == y
+    (TypedView::Letters(x), TypedView::Letters(y)) => x == y
+    (TypedView::Session(x), TypedView::Session(y)) => x == y
+    (TypedView::Sessions(x), TypedView::Sessions(y)) => x == y
+    (TypedView::Jobs(x), TypedView::Jobs(y)) => x == y
+    (TypedView::Link(x), TypedView::Link(y)) => x == y
+    (TypedView::Thread(x), TypedView::Thread(y)) => x == y
+    (TypedView::Screens(x), TypedView::Screens(y)) => x == y
+    (TypedView::Memory(x), TypedView::Memory(y)) => x == y
+    (TypedView::StationResources(x), TypedView::StationResources(y)) => x == y
+    (TypedView::Workspace(x), TypedView::Workspace(y)) => x == y
     _ => false
   }
 }

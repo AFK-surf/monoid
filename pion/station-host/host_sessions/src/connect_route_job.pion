@@ -52,6 +52,8 @@ struct PeerConnectRouteJob {
   here_refused : String
   // The station's plugins, whose schedule plugins and signals a placement by the policy reads (none: none here).
   plugins : Option[host_plugins::PluginTools]
+  // Shared shadow observer (same instance as `scheduling_place.pion`), recorded when `policy` is in `shadow` mode.
+  shadow : Option[SchedShadow]
   // Whether `existing_target`'s pin is one not yet taken by that station (connect_route_intents.pion): one that says
   // no lets it go, and the message is placed afresh, no notice told.
   unconfirmed : Bool
@@ -500,7 +502,21 @@ fn PeerConnectRouteJob::described(self : PeerConnectRouteJob, w : World, to : Ro
   }
   let probed = probe_described(described, self.here, self.connect_id, pool, self.auto_mode, self.runtime, self.model)
   let cursor = rr_cursor_get(self.connect_id, pool.length())
-  self.rank_on(w, rank_station_candidates(probed.candidates, pool.length(), cursor), pool, raw_pool, probed.lacked_runtime, probed.here_lacked_runtime, "")
+  let ranked = rank_station_candidates(probed.candidates, pool.length(), cursor)
+  match self.policy.shadowed() {
+    Some(policy) => {
+      let actual = if ranked.length() > 0 {
+        ranked[0].station
+      } else if !probed.here_lacked_runtime && decide_fresh_fallback(self.auto_mode, pool, self.here) is FallbackLocal {
+        self.here
+      } else {
+        ""
+      }
+      self.observe_shadow(w, policy, among, described, actual, cache)
+    }
+    None => ()
+  }
+  self.rank_on(w, ranked, pool, raw_pool, probed.lacked_runtime, probed.here_lacked_runtime, "")
 }
 
 // The next of `ranked` chosen (this station's: kept here), or, none left, the connect's allowlist rule.

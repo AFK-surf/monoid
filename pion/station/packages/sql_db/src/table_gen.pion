@@ -898,9 +898,12 @@ pub fn search_threads_write_gen() -> Int { SHARED_SEARCH_THREADS_GEN.load() }
 /// Whether a commit of this process that may change `chat`/`message` search results is under way.
 pub fn search_threads_committing() -> Bool { SHARED_SEARCH_THREADS_COMMITTING.load() > 0 }
 
-fn search_threads_write_touches(tbl : String, _sql : String) -> Bool {
+let SEARCH_THREADS_OPENED_CHATS_COLUMNS : ImmArray[String] = ["child_station", "child", "led"]
+
+fn search_threads_write_touches(tbl : String, sql : String) -> Bool {
   match tbl {
     "entries" | "threads" | "letters" | "thread_sessions" | "sessions" | "handed_over" | "closed_cards" => true
+    "opened_chats" => update_touches_any(sql, SEARCH_THREADS_OPENED_CHATS_COLUMNS)
     _ => false
   }
 }

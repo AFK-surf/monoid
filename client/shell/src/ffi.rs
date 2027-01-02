@@ -62,6 +62,8 @@ pub unsafe extern "C" fn sf_shell_start(data_dir: *const c_char, complete: Compl
 
 /// Maximum input byte length accepted by `image.thumb` before copying across the FFI boundary (64 MiB).
 const IMAGE_THUMB_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum raw PCM byte length accepted by `webrtc.audio_in` before copying across the FFI boundary (192 KiB).
+const WEBRTC_AUDIO_IN_MAX_BYTES: u64 = 192 * 1024;
 
 /// Starts operation `id`.
 ///
@@ -74,6 +76,12 @@ pub unsafe extern "C" fn sf_shell_call(shell: *const Shell, id: u64, op: *const 
     let (shell, op, json) = unsafe { (&*shell, CStr::from_ptr(op).to_string_lossy().into_owned(), std::slice::from_raw_parts(json, json_len)) };
     if op == "image.thumb" && has_bytes != 0 && (bytes_len as u64) > IMAGE_THUMB_MAX_INPUT_BYTES {
         let err = format!("input bytes exceed maximum size of {IMAGE_THUMB_MAX_INPUT_BYTES} bytes");
+        let eb = err.as_bytes();
+        (shell.inner.complete)(shell.inner.ctx.0, id, std::ptr::null(), 0, eb.as_ptr(), eb.len(), std::ptr::null(), 0, 0);
+        return;
+    }
+    if op == "webrtc.audio_in" && has_bytes != 0 && (bytes_len as u64) > WEBRTC_AUDIO_IN_MAX_BYTES {
+        let err = format!("audio payload exceeds {WEBRTC_AUDIO_IN_MAX_BYTES} bytes");
         let eb = err.as_bytes();
         (shell.inner.complete)(shell.inner.ctx.0, id, std::ptr::null(), 0, eb.as_ptr(), eb.len(), std::ptr::null(), 0, 0);
         return;

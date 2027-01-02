@@ -21,7 +21,7 @@ const STALE_LIVE_BATCH = 64;
 const PERSON_LOCK_RETRY_MS = [100, 300];
 const PRIVILEGED_VIEW_KEYS = ["invitations", "added"] as const;
 
-function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
+export function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
   for (const bag of [ev.put, ev.gone, ev.set]) {
     if (bag && typeof bag === "object" && !Array.isArray(bag) && key in (bag as Record<string, unknown>)) return true;
   }
@@ -32,7 +32,7 @@ function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
  * Guarantees no pushed account frame ever carries `station_memberships` (defense-in-depth at both enqueue and outbox
  * dispatch, including legacy queued rows): any `workspace` frame mentioning it is downgraded to a plain refresh hint.
  */
-function sanitizeAccountFrame(raw: string): string {
+export function sanitizeAccountFrame(raw: string): string {
   if (!raw.includes("station_memberships") && !raw.includes("multi_workspace_warnings")) return raw;
   try {
     const parsed = JSON.parse(raw);
@@ -100,42 +100,7 @@ export async function readPersonalLockWithRetry(
   throw lastErr;
 }
 
-function frameWorkspaceId(raw: string): string | null {
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const ev = parsed as AccountEvent;
-    switch (ev.type) {
-      case "workspace":
-        return typeof ev.id === "string" ? ev.id : null;
-      case "workspaces":
-        return ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry) && typeof ev.entry.id === "string"
-          ? ev.entry.id
-          : null;
-      case "org_intervention":
-        return typeof ev.workspace === "string" ? ev.workspace : null;
-      case "personal_lock":
-      case "classic":
-      case "experimental":
-      case "login_sessions":
-      case "release":
-      case "relays":
-      case "org":
-        return null;
-      default: {
-        // Exhaustive check so new AccountEvent types carrying a workspace cannot silently bypass SSO filtering.
-        const _exhaustive: never = ev;
-        void _exhaustive;
-        return null;
-      }
-    }
-  } catch {
-    // Non-JSON frame.
-  }
-  return null;
-}
-
-function sendPartitionedToPrimary(list: WebSocket[], frames: string[], scopedFrames: ScopedFrame[]): void {
+export function sendPartitionedToPrimary(list: WebSocket[], frames: string[], scopedFrames: ScopedFrame[]): void {
   for (const ws of list) {
     const att = ws.deserializeAttachment() as { sub?: string; sid?: string } | null;
     let open = true;
@@ -430,8 +395,8 @@ export class DirectorySockets {
   }
 
   /**
-   * Splits authorized account frames into unrestricted frames and SSO-scoped frames restricted to verified session ids.
-   * Refresh-only `{ type: "workspaces" }` hints carry no workspace id and always reach every session.
+   * The authorized account frames, each for every session of the account: none here is scoped to some of its sessions
+   * (`scopedFrames`, which `sendPartitionedToPrimary` sends only to the sessions each names).
    */
   #partitionAccountFrames(sub: string, rawFrames: string[]): { frames: string[]; scopedFrames: ScopedFrame[] } {
     const authorized = this.#authorizeAccountFrames(sub, rawFrames);
@@ -443,7 +408,7 @@ export class DirectorySockets {
     return this.#earlier(at);
   }
 
-  /** Ensures the DO alarm fires no later than `atMs` (used by Hub kick backoff retries). */
+  /** Ensures the DO alarm fires no later than `atMs` (the late indexes' next step, directory/indexes.ts). */
   scheduleAlarm(atMs: number): Promise<void> {
     return this.#earlier(atMs);
   }

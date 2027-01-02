@@ -634,7 +634,7 @@ fn execute_cross_station_handoff_with(
   let mut contact_failed = 0
   let (surface,channel,ts) = if job.threads.length() > 0 { (job.threads[0].surface, job.threads[0].channel, job.threads[0].thread_ts) } else { ("","","") }
   let place_speed = handoff_place_speed(job.reason, job.speed, effective_speed, strip_stale_mar_fast)
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,job.connect,surface,channel,ts,speed=place_speed)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,job.connect,surface,channel,ts,speed=place_speed,requester=job.created_by)
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed
@@ -716,7 +716,12 @@ fn execute_cross_station_handoff_with(
     } else {
       None
     }
-    if !handoff_write_json(out_path, record("preparing", "", "")) { return fail(not_kept, false) }
+    if !handoff_write_json(out_path, record("preparing", "", "")) {
+      if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+        return CrossStationHandoffOutcome::{ ..fail(not_kept, false), handoff_id }
+      }
+      return fail(not_kept, false)
+    }
     let wire_speed = handoff_wire_speed_for(probed, to_id, job.runtime, job.reason, job.speed, job.fast, strip_stale_mar_fast)
     let wire_fast = if strip_stale_mar_fast { None } else if wire_speed.trim() == "standard" { Some(false) } else { job.fast }
     let sess_fields : Array[(String, base_codec::Json)] = [
@@ -799,7 +804,9 @@ fn execute_cross_station_handoff_with(
           return if ours { called_off(err, "target_unreachable", to_id) } else { fail_why(err, true, "target_unreachable") }
         }
         if is_handoff_transport_unreachable(e) { contact_failed = contact_failed + 1 }
-        let _ = station_sys::unlink(out_path)
+        if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+          return CrossStationHandoffOutcome::{ ..fail_why("handoff to " + to_id + " cleanup failed: " + e, false, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "" }), handoff_id }
+        }
         if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, e, true) }
         continue
       }
@@ -1077,7 +1084,10 @@ fn handle_cross_station_handoff_done(
   devices~ : Option[host_devices::DevicesService] = None,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
-    let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    if owner.failover.handoff_in_flight.get(outcome.key).is_none() && !owner.failover.handoff_activate_gen.contains(outcome.key) {
+      let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+      clear_handoff_stage(owner, outcome.key)
+    }
     match outcome.pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
     return
   }
@@ -1093,8 +1103,17 @@ fn handle_cross_station_handoff_done(
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let now_ms = owner.wall_ms(w)
   // (while that cannot be kept its session is held, and it is looked at again)
-  let outcome = if !outcome.ok && outcome.handoff_id != "" && handoff_threads_call_off(owner, outcome.key, outcome.ws, outcome.to, outcome.handoff_id, now_ms).is_err() {
-    CrossStationHandoffOutcome::{ ..outcome, retain_in_flight: true }
+  let outcome = if !outcome.ok && outcome.handoff_id != "" {
+    if outcome.to == "" {
+      if handoff_unlink_if_id(handoff_out_path(data, outcome.key), outcome.handoff_id) is HandoffUnlinkResult::Failed {
+        handoff_schedule_recover_backoff(owner, owner.mono_ms())
+      }
+      outcome
+    } else if handoff_threads_call_off(owner, outcome.key, outcome.ws, outcome.to, outcome.handoff_id, now_ms).is_err() {
+      CrossStationHandoffOutcome::{ ..outcome, retain_in_flight: true }
+    } else {
+      outcome
+    }
   } else {
     outcome
   }
@@ -1188,7 +1207,7 @@ fn handle_cross_station_handoff_done(
           outcome.failure_reason, outcome.error, slack_live, now_ms, unread=unread,
         )
       } else if outcome.reason == "auth" && outcome.turn != "" {
-        let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, now_ms)
+        let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, now_ms, prior_reason=if outcome.failure_reason != "" { outcome.failure_reason } else { outcome.error })
         if settled {
           if stopped && !outcome.retain_in_flight {
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
@@ -1211,7 +1230,7 @@ fn handle_cross_station_handoff_done(
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {
-        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms, stopped~)
+        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms, stopped~, prior_reason=if outcome.failure_reason != "" { outcome.failure_reason } else { outcome.error })
       }
     }
   }
@@ -1239,10 +1258,11 @@ fn handle_pre_turn_exhausted_failed(
   now_ms : Int64,
   // (its person stopped it meanwhile: it is neither gone on with nor said to have failed)
   stopped~ : Bool = false,
+  prior_reason~ : String = "",
 ) -> Unit {
   // (one that a person called off did not fail: what waits yet may go there after all)
   if !stopped {
-    owner.failover.handoff_failed_at.set(key, now_ms)
+    handoff_record_cooldown(owner, key, if prior_reason != "" { prior_reason } else { fallback_error })
     owner.failover.handoff_skip_preturn.set(key, "skip")
   }
   let has_pending = match station_store::has_pending_db(db, key) {

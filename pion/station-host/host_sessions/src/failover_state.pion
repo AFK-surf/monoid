@@ -194,7 +194,10 @@ struct FailoverState {
   handoff_prepared : Map[String, Int64]
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
+  // Monotonic milliseconds (`owner.mono_ms()`) of the last failed handoff per session, paired with its bounded
+  // finite prior reason code in `handoff_failed_reason`.
   handoff_failed_at : Map[String, Int64]
+  handoff_failed_reason : Map[String, String]
   // session_key -> the accounts its automatic retry was refused by before it came here (handoff_refused.pion)
   handoff_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the Team accounts that refused it here, for its next handoff to say
@@ -373,6 +376,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_verify_in_flight: Map::new(),
     handoff_skip_preturn: Map::new(),
     handoff_failed_at: Map::new(),
+    handoff_failed_reason: Map::new(),
     handoff_refused: Map::new(),
     team_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),

@@ -114,6 +114,11 @@ fn MemberSearchJob::run(
     Some("0") | Some("false") => req_fields.push(("archived", base_codec::json_bool(false)))
     _ => ()
   }
+  match params.get("subchats") {
+    Some("1") | Some("true") => req_fields.push(("subchats", base_codec::json_bool(true)))
+    Some("0") | Some("false") => req_fields.push(("subchats", base_codec::json_bool(false)))
+    _ => ()
+  }
   match params.get("again") {
     Some("1") | Some("true") => req_fields.push(("again", base_codec::json_bool(true)))
     _ => ()
