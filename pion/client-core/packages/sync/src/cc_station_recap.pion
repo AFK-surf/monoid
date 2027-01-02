@@ -13,6 +13,9 @@ import "store"
 /// Recap documents held in memory at most (never evicting actively subscribed years).
 let RECAPS_HELD : Int = 32
 
+/// Backoff delays (ms) for retrying transient transport failures on accounts with no station event stream.
+let RECAP_RETRY_DELAYS_MS : Array[Int] = [250, 1000, 2000]
+
 pub struct RecapInflight {
   req_id : Int64
   link_id : Option[(Int64, Int64)]
@@ -283,7 +286,7 @@ fn ClientCore::want_station_recap(self : ClientCore, station : String, year : In
   self.fetch_station_recap(station, year, tz, force)
 }
 
-fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : Int, tz : Int, force : Bool) -> Unit {
+fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : Int, tz : Int, force : Bool, retry_attempt : Int = 0) -> Unit {
   let k = recap_cache_key_cc(station, year, tz)
   if !force {
     if self.station_recaps_live.get(k) == Some(true) {
@@ -349,8 +352,16 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
         _ => ()
       }
       if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start || self.station_link_id(station) != cur_link || !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) {
+        let was_pending = match self.station_recaps_inflight.get(k) {
+          Some(cur) => cur.pending
+          None => false
+        }
         self.station_recaps_inflight.remove(k)
         self.recap_place_back(k)
+        self.emit_usage_recap_deltas()
+        if self.can_fetch_recap(station) && self.station_recaps_refused.get(k) != Some(404) && self.recap_years_shown_for(station).contains(year) {
+          self.want_station_recap(station, year, tz, was_pending)
+        }
         done_k(effect::Exit::Succeeded(()))
         return
       }
@@ -410,6 +421,28 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
           self.station_recaps_refused.set(k, 503)
           self.station_recaps_live.set(k, true)
           self.emit_usage_recap_deltas()
+          // An account without a background station stream never receives `recaps_stream_opened` to clear a
+          // transient transport failure; retry with bounded backoff while the recap stays subscribed.
+          if linked.is_none() && !was_pending && retry_attempt < RECAP_RETRY_DELAYS_MS.length() && self.can_fetch_recap(station) && self.recap_years_shown_for(station).contains(year) {
+            let delay_ms = RECAP_RETRY_DELAYS_MS[retry_attempt]
+            let next_attempt = retry_attempt + 1
+            let _ = self.rt.fork_quiet_named("recap-retry:" + station, fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
+              effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+                if sex is effect::Exit::Succeeded(_) &&
+                self.account_epoch == epoch_at_start &&
+                self.auth.workspace_auth_gen(ws) == gen_at_start &&
+                self.station_sync_of(station).is_none() &&
+                self.station_recaps_refused.get(k) == Some(503) &&
+                self.station_recaps_live.get(k) == Some(true) &&
+                !self.station_recaps_inflight.contains(k) &&
+                self.can_fetch_recap(station) &&
+                self.recap_years_shown_for(station).contains(year) {
+                  self.fetch_station_recap(station, year, tz, true, retry_attempt=next_attempt)
+                }
+                rdone(sex)
+              })
+            })
+          }
         }
       }
       self.recap_place_back(k)
@@ -425,14 +458,48 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
           Some(cur) => cur.req_id == req_id
           None => false
         }
-        if !current || self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start ||
-        !self.recap_years_shown_for(station).contains(year) || self.recap_target(station).is_none() {
-          finish(effect::Exit::Interrupted)
-        } else {
-          (r.get)(t, req_id, path, req_headers, finish)
+        if !current {
+          done_k(effect::Exit::Succeeded(()))
+          return
         }
+        let target_now = self.recap_target(station)
+        if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start ||
+        !self.recap_years_shown_for(station).contains(year) || target_now.is_none() {
+          let was_pending = match self.station_recaps_inflight.get(k) {
+            Some(cur) => cur.pending
+            None => false
+          }
+          match self.recap_out.get(out_key) {
+            Some(x) if x == k => self.recap_out.remove(out_key)
+            _ => ()
+          }
+          self.station_recaps_inflight.remove(k)
+          self.recap_place_back(k)
+          self.emit_usage_recap_deltas()
+          if self.can_fetch_recap(station) && self.station_recaps_refused.get(k) != Some(404) && self.recap_years_shown_for(station).contains(year) {
+            self.want_station_recap(station, year, tz, was_pending)
+          }
+          done_k(effect::Exit::Succeeded(()))
+          return
+        }
+        (r.get)(target_now.unwrap_or(t), req_id, path, req_headers, finish)
       }
-      _ => finish(effect::Exit::Interrupted)
+      _ => {
+        let current = match self.station_recaps_inflight.get(k) {
+          Some(cur) => cur.req_id == req_id
+          None => false
+        }
+        if current {
+          match self.recap_out.get(out_key) {
+            Some(x) if x == k => self.recap_out.remove(out_key)
+            _ => ()
+          }
+          self.station_recaps_inflight.remove(k)
+          self.recap_place_back(k)
+          self.emit_usage_recap_deltas()
+        }
+        done_k(effect::Exit::Succeeded(()))
+      }
     }
   })
 }
