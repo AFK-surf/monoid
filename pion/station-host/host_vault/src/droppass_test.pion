@@ -63,3 +63,14 @@ test "env and proxy consume a lease once and refuse reuse after revocation" (w :
 fn lease_fixture() -> String {
   "{\"origin\":\"https://example.test\",\"vault\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"local_half\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"token\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"nonce\":\"BAQEBAQEBAQEBAQE\",\"ciphertext\":\"m2V4iR5W9LNHjmkCBWOmZBw25TkEW12g02E\"}"
 }
+
+test "lease fetch forwards custom CA and HTTPS proxy only when configured" {
+  let url = "https://droppass.example/claim"
+  let args = lease_fetch_args(url,"test CA","http://proxy.example:8080")
+  assert(field(args,"caPem") == "test CA")
+  assert(field(args,"proxy") == "http://proxy.example:8080")
+  assert(field(args,"redirect") == "manual")
+  let plain = lease_fetch_args(url,"","")
+  assert(base_codec::json_get(plain,"caPem") is None)
+  assert(base_codec::json_get(plain,"proxy") is None)
+}
