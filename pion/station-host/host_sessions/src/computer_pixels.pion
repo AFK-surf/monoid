@@ -383,11 +383,12 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
     Some(c) => c.simulator_screen(w,self.stop,self.screen)
     None => None
   }
-  let device = match device {
-    Some(device) => device
+  let (device,device_stop) = match device {
+    Some(found) => found
     None => return Err("no screen "+self.screen+" on this station; the `screen` tool lists its screens")
   }
-  host_connects::with_simulator_pictures(w,self.stop,self.helper,device,do_desktop)
+  if self.views.is_none() { return host_connects::with_simulator_pictures(w,self.stop,self.helper,device,do_desktop) }
+  computer_simulator_run(w,self.computer_views,self.session,self.screen,operating,fn() { host_connects::SimulatorAgentView::open(w,host_runtime::CancelToken::any(self.stop,device_stop),self.helper,device) },do_desktop)
 }
 
 fn computer_pixels_gate(

@@ -15,7 +15,10 @@
 //                       event {fenced: id, error?} once every op before it is done, `error` the first that failed
 //                       since the last fence: SimulatorOpQueue);
 //                       x, y 0..1 of the device's screen, edge 0 none, 2 top, 3 bottom (a system gesture)
-//   out  1 info      JSON  as ScreenView's, with `fence: true` (a client sends a fence only to a view that says it)
+//   out  1 info      JSON  as ScreenView's, with `fence: true` (a client sends a fence only to a view that says it), and
+//                       for an agent's JPEG pictures (`codec: "jpeg"` with `fences: true`) `freshKeyframe: true`: each
+//                       is of the screen as it is once asked (SimulatorFreshPictures.swift); a person's JPEG preview
+//                       (no fences) is as ScreenView's
 // A view opened with `fences: true` (an agent's) drops what follows a failed op until the next fence, and pastes only
 // while no other view has taken the simulator since (SimulatorInputTurns.swift).
 // The rest is as ScreenView's; clipboard, reveal and the cursor are not had.
@@ -81,6 +84,11 @@ final class SimulatorView: ScreenView {
   var tasks: [Int: Task<Void, Never>] = [:]
   var nextTask = 0
   var stopped = false
+  /// An agent's pictures (`freshPictures`), on `queue`: the asks not answered yet (the first one's sample under way), how a
+  /// sample is had (tests give their own) and what is told once an ask is answered or the view failed it (tests).
+  var freshAsks = 0
+  lazy var freshSample: () async -> (CVPixelBuffer, [Double]?, (Int, Int))? = { [weak self] in await self?.sampleFramebuffer() }
+  var freshDone: (() -> Void)?
 
   init(channel: Channel, options: [String: Any], udid: String) {
     self.udid = udid
@@ -185,11 +193,27 @@ final class SimulatorView: ScreenView {
     })
   }
 
+  /// An agent's pictures (JPEG, fenced), each sampled for its ask. A person's JPEG preview or video stream asks on
+  /// and on, so it keeps ScreenView's pump, which waits while the screen stands still.
+  var freshPictures: Bool { jpeg && fences }
+
   /// ScreenView's, and that it says back fences.
   override func info(_ width: Int, _ height: Int) -> [String: Any] {
     var said = super.info(width, height)
     said["fence"] = true
+    if freshPictures { said["freshKeyframe"] = true }
     return said
+  }
+
+  /// An agent's picture is sampled for its ask (SimulatorFreshPictures.swift); any other as ScreenView's.
+  override func next() {
+    guard freshPictures else { return super.next() }
+    queue.async { self.askFresh() }
+  }
+
+  /// Every JPEG is whole: nothing kept is made new again for an agent's view.
+  override func keyframe() {
+    guard freshPictures else { return super.keyframe() }
   }
 
   /// `work` on behind the view until it ends or the view stops (nothing started once it has).

@@ -1,0 +1,331 @@
+// An agent's simulator view kept in its `(session, screen)` slot (`computer_simulator_slot.pion`): taken again by the
+// next call, closed as the slot goes (60 s unused, archive, shutdown), never handed on with a picture from before, and
+// behind the same input gate as a view of a call's own. A thread here plays the Helper's view: it answers each ask (a
+// message 1) with one picture tagged by its count, and reads to its end, which is how a closed view is told from one
+// that leaked.
+
+import "host_connects"
+import "host_runtime"
+
+extern "C" fn hc_unix_read_wait(fd : Int, wake_fd : Int, timeout_ms : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hc_unix_write_all(fd : Int, wake_fd : Int, timeout_ms : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn hc_unix_close(fd : Int) -> Unit
+
+let SIM_SLOT_SCREEN : String = "simulator:01234567-89AB-CDEF-0000-123456789ABC"
+
+struct SimFake {
+  fd : Int
+  base : Int
+  /// Pictures asked (and sent).
+  asks : AtomicInt
+  /// Fences said back.
+  fences : AtomicInt
+  /// 1 once the view's end closed the socket.
+  ended : AtomicInt
+}
+
+fn sim_slot_write(fd : Int, data : Bytes) -> Unit {
+  let n = data.length()
+  let p = unsafe { ptr_alloc(n.to_int64()) }
+  for i in 0..<n { unsafe { ptr_write_u8(p, i.to_int64(), data[i].to_int() & 255) } }
+  let _ = unsafe { hc_unix_write_all(fd, -1, 5000, p, n) }
+  unsafe { ptr_free(p) }
+}
+
+fn sim_slot_record(kind : Int, body : Bytes) -> Bytes {
+  let out = Bytes::new(5 + body.length())
+  out[0] = kind.to_byte()
+  let n = body.length()
+  out[1] = ((n >> 24) & 255).to_byte()
+  out[2] = ((n >> 16) & 255).to_byte()
+  out[3] = ((n >> 8) & 255).to_byte()
+  out[4] = (n & 255).to_byte()
+  body.blit_to(out, 0, 5, n)
+  out
+}
+
+fn sim_slot_picture(tag : Int) -> Bytes {
+  let jpg = Bytes::new(14)
+  jpg[0] = 1.to_byte()
+  jpg[9] = 255.to_byte()
+  jpg[10] = 216.to_byte()
+  jpg[11] = (tag & 255).to_byte()
+  jpg[12] = 255.to_byte()
+  jpg[13] = 217.to_byte()
+  sim_slot_record(3, jpg)
+}
+
+/// A new view's socket pair, its info and pads already said in one write (as the Helper says them); the Helper's end
+/// served on a thread of `s`. `fence`: a Helper that says fences back (else one from before them); `fresh`: one that
+/// samples each picture as it is asked (else one from before that).
+fn sim_slot_fake(s : Scope, base : Int, fence~ : Bool = true, fresh~ : Bool = true) -> (Int, SimFake) {
+  let (mine, theirs) = match host_runtime::socketpair(nonblock=true) { Ok(p) => p; Err(e) => panic(e) }
+  let fake = SimFake::{ fd: theirs, base, asks: AtomicInt::new(0), fences: AtomicInt::new(0), ended: AtomicInt::new(0) }
+  let info = sim_slot_record(1, (if fence && fresh { "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true,\"freshKeyframe\":true}" } else if fence { "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}" } else { "{\"ok\":true,\"codec\":\"jpeg\"}" }).to_bytes())
+  let pads = sim_slot_record(4, "{\"pads\":[]}".to_bytes())
+  let both = Bytes::new(info.length() + pads.length())
+  info.blit_to(both, 0, 0, info.length())
+  pads.blit_to(both, 0, info.length(), pads.length())
+  sim_slot_write(theirs, both)
+  spawn(s, fn() -> Unit { sim_slot_serve(fake) })
+  (mine, fake)
+}
+
+/// Answers each ask with its size (the first time) and one picture; ends at the view's end, or after 5 s of nothing.
+fn sim_slot_serve(fake : SimFake) -> Unit {
+  let p = unsafe { ptr_alloc(4096L) }
+  let mut held = Bytes::new(0)
+  while true {
+    let n = unsafe { hc_unix_read_wait(fake.fd, -1, 5000, p, 4096) }
+    // (0: the view's end; -1: it closed with what we said unread, a reset; -2: nothing for 5 s, the view left open)
+    if n == 0 || n == -1 { fake.ended.store(1); break }
+    if n < 0 { break }
+    let raw = unsafe { bytes_from_ptr(p, n) }
+    let next = Bytes::new(held.length() + n)
+    held.blit_to(next, 0, 0, held.length())
+    raw.blit_to(next, 0, held.length(), n)
+    held = next
+    while held.length() >= 5 {
+      let size = (held[1].to_int() << 24) | (held[2].to_int() << 16) | (held[3].to_int() << 8) | held[4].to_int()
+      if held.length() < 5 + size { break }
+      if held[0].to_int() == 1 {
+        let asked = fake.asks.fetch_add(1) + 1
+        if asked == 1 {
+          let cfg = Bytes::new(8)
+          cfg[3] = 16.to_byte()
+          cfg[7] = 32.to_byte()
+          sim_slot_write(fake.fd, sim_slot_record(2, cfg))
+        }
+        sim_slot_write(fake.fd, sim_slot_picture(fake.base + asked))
+      }
+      if held[0].to_int() == 3 {
+        let op = held.slice(5, 5 + size).to_string()
+        let at = op.index_of("\"id\":\"")
+        if op.contains("\"fence\"") && at >= 0 {
+          let rest = op.slice(at + 6, op.length())
+          let id = rest.slice(0, rest.index_of("\""))
+          let _ = fake.fences.fetch_add(1)
+          sim_slot_write(fake.fd, sim_slot_record(4, ("{\"fenced\":\"" + id + "\"}").to_bytes()))
+        }
+      }
+      held = held.slice(5 + size, held.length())
+    }
+  }
+  unsafe { ptr_free(p) }
+  unsafe { hc_unix_close(fake.fd) }
+}
+
+/// One simulator call through the slot: its picture's tag.
+fn sim_slot_call(w : World, cv : ComputerViews, session : String, open : () -> Result[host_connects::SimulatorAgentView, String], acting~ : Bool = false) -> Result[Int, String] {
+  let shot = computer_simulator_run(w, cv, session, SIM_SLOT_SCREEN, acting, open, fn(frames : host_connects::DesktopFrames) { frames.picture() })?
+  Ok(shot.jpeg[2].to_int())
+}
+
+/// Whether `(session, screen)` keeps a simulator view now.
+fn sim_slot_kept(cv : ComputerViews, session : String, screen : String) -> Bool {
+  let key = computer_view_key(session, screen)
+  cv.state.with_lock(fn(st) {
+    match st.slots.get(key) { Some(slot) => slot.simulator is Some(_); None => false }
+  })
+}
+
+fn sim_slot_view(w : World, cv : ComputerViews, session : String) -> Unit {
+  assert(cv.acquire(session, SIM_SLOT_SCREEN, "Chat", clock_now_ms(w)).is_some(), "the chat has a view of the screen")
+}
+
+test "an agent's simulator view is taken again by its next call and closed 60 s unused" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let opened : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    sim_slot_view(w, cv, "chat:1")
+    let ready = [sim_slot_fake(s, 100)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[opened.length()]
+      opened.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(101), "the first call opens a view and gets its first picture")
+    assert(sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "the view is kept for the chat's screen")
+    for i in 2..=5 {
+      assert(sim_slot_call(w, cv, "chat:1", open) == Ok(100 + i), "each call gets the picture its own ask brought")
+    }
+    assert(opened.length() == 1 && opened[0].asks.load() == 5, "one view served five calls, one picture each")
+    assert(opened[0].ended.load() == 0, "the kept view stays open")
+    assert(cv.checkout_simulator("chat:1", SIM_SLOT_SCREEN, clock_now_ms(w) + COMPUTER_VIEW_IDLE_MS + 1L).is_none(), "60 s unused, nothing is lent")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "and the slot is gone")
+  })
+  assert(opened[0].ended.load() == 1, "the view's socket was closed (the Helper let go of its view)")
+}
+
+test "a kept simulator view goes with its chat's archive, in use or not, and with the station's stop" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10), sim_slot_fake(s, 20), sim_slot_fake(s, 30)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    // Kept, unused: the archive closes it.
+    sim_slot_view(w, cv, "chat:1")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(11), "opened")
+    assert(cv.close_session("chat:1") == 1, "archived")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "nothing kept after the archive")
+    // In use: the archive only aborts it; its owner closes it as it checks it in, and it is never kept again.
+    sim_slot_view(w, cv, "chat:2")
+    assert(sim_slot_call(w, cv, "chat:2", open) == Ok(21), "opened")
+    let lent = match cv.checkout_simulator("chat:2", SIM_SLOT_SCREEN, clock_now_ms(w)) { Some(v) => v; None => panic("kept view lent") }
+    assert(cv.checkout_simulator("chat:2", SIM_SLOT_SCREEN, clock_now_ms(w)).is_none(), "one at a time")
+    assert(cv.close_session("chat:2") == 1, "archived while lent")
+    assert(!lent.alive(), "whoever has it is told to stop")
+    sim_slot_view(w, cv, "chat:2")
+    cv.checkin_simulator("chat:2", SIM_SLOT_SCREEN, lent, clock_now_ms(w))
+    assert(!sim_slot_kept(cv, "chat:2", SIM_SLOT_SCREEN), "the new slot never takes the old view")
+    // The station's stop closes every kept view.
+    sim_slot_view(w, cv, "chat:3")
+    assert(sim_slot_call(w, cv, "chat:3", open) == Ok(31), "opened")
+    assert(cv.close_all() >= 1, "stopping")
+    assert(!sim_slot_kept(cv, "chat:3", SIM_SLOT_SCREEN), "nothing kept after the stop")
+  })
+  assert(fakes.length() == 3, "three views opened")
+  for f in fakes { assert(f.ended.load() == 1, "every view's socket was closed (none left open)") }
+}
+
+test "a simulator view with a picture from before, a failed call or a broken socket is not taken again" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10), sim_slot_fake(s, 20), sim_slot_fake(s, 30), sim_slot_fake(s, 40)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    sim_slot_view(w, cv, "chat:1")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(11), "opened")
+    // A picture nobody asked for waits in the kept view: the next call opens a new view and gets that one's picture.
+    sim_slot_write(fakes[0].fd, sim_slot_picture(99))
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(21), "the picture from before is never the next call's")
+    assert(fakes.length() == 2, "a new view was opened for it")
+    // A call that failed leaves nothing kept.
+    let failed = computer_simulator_run(w, cv, "chat:1", SIM_SLOT_SCREEN, false, open, fn(_ : host_connects::DesktopFrames) -> Result[Unit, String] { Err("the input failed") })
+    assert(failed == Err("the input failed"), "the call's error is its answer")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "a failed call's view is closed")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(31), "the next call opens anew")
+    // The Helper's end went (it quit or restarted): the next call opens anew.
+    let _ = host_runtime::shutdown_write(fakes[2].fd)
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(41), "a broken view is left for a new one")
+    assert(cv.close_session("chat:1") == 1, "archived")
+  })
+  assert(fakes.length() == 4, "four views opened")
+  for f in fakes { assert(f.ended.load() == 1, "every view's socket was closed (none left open)") }
+}
+
+test "a kept simulator view passes no agent input while a person drives the screen" (w : World) {
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let stop = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    let now = clock_now_ms(w)
+    assert(computer_pixels_gate(views, cv, "chat:1", SIM_SLOT_SCREEN, "agent: Chat", true, now) is Ok(_), "the agent may act")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(11), "a view is opened and kept")
+    let pat = views.join(SIM_SLOT_SCREEN, host_connects::ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }, true, false, now)
+    match computer_pixels_gate(views, cv, "chat:1", SIM_SLOT_SCREEN, "agent: Chat", true, now) {
+      Err(e) => assert(e.contains("Pat is driving"), "the person's driving refuses the input: " + e)
+      Ok(_) => panic("a kept view must not pass input while Pat drives")
+    }
+    assert(fakes[0].asks.load() == 1, "nothing reached the kept view while refused")
+    assert(computer_pixels_gate(views, cv, "chat:1", SIM_SLOT_SCREEN, "agent: Chat", false, now) is Ok(_), "a screenshot is still taken")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(12), "through the kept view")
+    views.leave(pat.id)
+    assert(computer_pixels_gate(views, cv, "chat:1", SIM_SLOT_SCREEN, "agent: Chat", true, now) is Ok(_), "once Pat leaves the agent acts again")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(13), "on the same view")
+    assert(fakes.length() == 1, "one view all along")
+    assert(cv.close_session("chat:1") == 1, "archived")
+  })
+  for f in fakes { assert(f.ended.load() == 1, "its socket was closed") }
+}
+
+test "input through a kept simulator view begins the Helper's new batch first; a screenshot does not" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    sim_slot_view(w, cv, "chat:1")
+    assert(sim_slot_call(w, cv, "chat:1", open, acting=true) == Ok(11), "a new view begins its batch as it opens")
+    assert(fakes[0].fences.load() == 0, "nothing to say back on a view just opened")
+    assert(sim_slot_call(w, cv, "chat:1", open, acting=true) == Ok(12), "input through the kept view")
+    assert(fakes[0].fences.load() == 1, "its batch began anew (a fence said back) before the input")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(13), "a screenshot through it")
+    assert(fakes[0].fences.load() == 1, "a screenshot sends no fence")
+    assert(fakes.length() == 1, "one view all along")
+    assert(cv.close_session("chat:1") == 1, "archived")
+  })
+  for f in fakes { assert(f.ended.load() == 1, "its socket was closed") }
+}
+
+test "a simulator view of a Helper from before fences, or of a simulator that left, is not taken again" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let device = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10, fence=false), sim_slot_fake(s, 20), sim_slot_fake(s, 30)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, host_runtime::CancelToken::any(stop, device), fd)
+    }
+    sim_slot_view(w, cv, "chat:1")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(11), "a Helper from before fences answers")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "its view is closed as the call ends")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(21), "the next call opens its own")
+    assert(sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "kept")
+    // The simulator left the list (shut down, booted again): its stop goes, and what was kept of it with it.
+    host_runtime::cancel(device)
+    assert(sim_slot_call(w, cv, "chat:1", open) is Err(_), "no view opens on a simulator that left (its socket closed at once)")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "the kept view went with it")
+    let _ = cv.close_session("chat:1")
+  })
+  assert(fakes.length() == 3, "three views")
+  for f in fakes { assert(f.ended.load() == 1, "every view's socket was closed") }
+}
+
+test "a simulator view of a Helper that does not sample each picture as asked is closed after its call" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10, fresh=false), sim_slot_fake(s, 20, fresh=false)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    sim_slot_view(w, cv, "chat:1")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(11), "its screenshot is answered")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "its view is not kept")
+    assert(sim_slot_call(w, cv, "chat:1", open, acting=true) == Ok(21), "the next call opens its own")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "nor is that one kept")
+    let _ = cv.close_session("chat:1")
+  })
+  assert(fakes.length() == 2, "a view a call")
+  for f in fakes { assert(f.ended.load() == 1, "every view's socket was closed") }
+}
