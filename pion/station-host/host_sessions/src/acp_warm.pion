@@ -29,6 +29,8 @@ struct AcpWarmMeta {
   mut devin_usage : Option[DevinTurnUsage]
   grok_windows : Map[String, Int]
   grok_work : GrokWork
+  // The model that Grok named last, else the one it was launched with: what it is on while its picker names none.
+  mut grok_last : String
   mut aborting : Bool
   mut asked_stop_wall_ms : Int64
   mut silent_since_wall_ms : Option[Int64]
@@ -58,7 +60,7 @@ struct AcpWarmMeta {
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), grok_work: GrokWork::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", agy_fold_tools: true, vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [], vibe_names: RunnerNames::none() }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), grok_work: GrokWork::new(), grok_last: "", aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", agy_fold_tools: true, vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [], vibe_names: RunnerNames::none() }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -83,7 +85,7 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
       self.models = prop(res,"models")
       self.default_model = field(self.models,"currentModelId")
       if self.kept.runtime == "grok" {
-        if self.default_model != "" { self.warm.current_model = grok_base_model(self.default_model) }
+        if self.default_model.trim() != "" { self.warm.current_model = grok_base_model(self.default_model) }
         grok_windows_of(self.models, self.warm.grok_windows)
       }
     }
@@ -272,7 +274,7 @@ fn AcpProcess::runs(self : AcpProcess) -> String {
       let (m, _) = station_drivers::agy_base_model(field(self.models,"currentModelId"))
       m
     }
-    "grok" => grok_base_model(self.warm.current_model)
+    "grok" => grok_base_model(optional(self.warm.current_model.trim()).unwrap_or(self.warm.grok_last))
     _ => self.warm.current_model
   }
 }

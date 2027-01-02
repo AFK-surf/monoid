@@ -203,49 +203,86 @@ test "a process tells the model of each turn that it was prompted for, as it is 
   debug_assert(acp_exchange(None, p, spec, rdl_prompt_json("hi"), input, input.stop).is_ok() && rmt_told(input) == [("chat:k", "t-1", "grok-5")], "the one it went over to")
 }
 
+// A Grok says that it is set to `model`, and answers the prompt `id`, naming `model` ("": none).
+fn rmt_set_to(model : String) -> String {
+  gb_update("config_option_update", ",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"" + model + "\",\"options\":[{\"value\":\"grok-5\"},{\"value\":\"vendor/1\"}]}]")
+}
+
+fn rmt_answer(id : String, model : String) -> String {
+  "{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"stopReason\":\"end_turn\"" + (if model == "" { "" } else { ",\"_meta\":{\"modelId\":\"" + model + "\"}" }) + "}}"
+}
+
+// A Grok taken up with its turn under way, as `snap` says: it says `lines`, and then goes.
+fn rmt_follow(snap : base_codec::Json, lines : Array[String]) -> (AcpProcess, Bool, Array[(String, String, String)]) {
+  let (spec, input) = (warm_spec(station_drivers::RuntimeKind::Grok), warm_input(""))
+  let p = AcpProcess::new(gb_says([], lines), spec, input, AgyState::unwatched())
+  p.take(snap, "grok-s1", input.mcp_url, true)
+  let ended = acp_exchange(None, p, spec, "", input, input.stop)
+  (p, ended.is_ok(), rmt_told(input))
+}
+
+// The model told of a turn ("-": none) whose Grok was on `had` ("": not known) as its prompt went, and then says `lines`:
+// the same wherever a station stops in between and the next one follows the turn. `well`: whether it ends as it should.
+fn rmt_ran(had : String, lines : Array[String], well : Bool) -> String {
+  let first = AcpProcess::new(gb_says([], []), warm_spec(station_drivers::RuntimeKind::Grok), warm_input(""), AgyState::unwatched())
+  first.session = "grok-s1"
+  first.owner = "prompt:1"
+  first.warm.current_model = had
+  let mut ran = ""
+  for stops in 0..<lines.length() {
+    let (heard, rest) : (Array[String], Array[String]) = ([], [])
+    for i, line in lines { if i < stops { heard.push(line) } else { rest.push(line) } }
+    let (left, over, _) = rmt_follow(pjson(first.snapshot("r-1")), heard)
+    let (_, ends, told) = rmt_follow(pjson(left.snapshot("r-2")), rest)
+    let said = if told.length() == 0 { "-" } else { told[0].2 }
+    debug_assert(!over && ends == well && told.length() < 2 && (stops == 0 || said == ran), had + ", stopped after " + stops.to_string() + ": " + said)
+    ran = said
+  }
+  ran
+}
+
 test "a Grok turn ran what its prompt's answer names, whatever its process is set to around it and wherever the station stops in between" (w : World) {
   station_sys::set_world(w)
-  let (spec, input) = (warm_spec(station_drivers::RuntimeKind::Grok), warm_input(""))
-  let set_to = fn(model : String) -> String {
-    gb_update("config_option_update", ",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"" + model + "\",\"options\":[{\"value\":\"grok-5\"},{\"value\":\"vendor/1\"}]}]")
-  }
-  let answer = fn(id : String, model : String) -> String {
-    "{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"stopReason\":\"end_turn\"" + (if model == "" { "" } else { ",\"_meta\":{\"modelId\":\"" + model + "\"}" }) + "}}"
-  }
-  // A process taken up with its turn under way, as `snap` says: it says `lines`, and then goes.
-  let follow = fn(snap : base_codec::Json, lines : Array[String]) -> (AcpProcess, Bool, Array[(String, String, String)]) {
-    let p = AcpProcess::new(gb_says([], lines), spec, input, AgyState::unwatched())
-    p.take(snap, "grok-s1", input.mcp_url, true)
-    let ended = acp_exchange(None, p, spec, "", input, input.stop)
-    (p, ended.is_ok(), rmt_told(input))
-  }
+  let (moved, done) = (gb_moved("job-1"), gb_done("job-1", false))
   for k in [("grok-5", "vendor/1"), ("vendor/1", "grok-5")] {
     let (had, other) = k
-    let first = AcpProcess::new(gb_says([], []), spec, input, AgyState::unwatched())
-    first.session = "grok-s1"
-    first.owner = "prompt:1"
-    first.warm.current_model = had
-    let begun = pjson(first.snapshot("r-1"))
-    let (moved, done) = (gb_moved("job-1"), gb_done("job-1", false))
-    // Each: what it says, and the model that the turn ran. With a command moved to the background the turn goes on after
-    // its prompt's answer.
-    for n, c in [
-      ([set_to(other), answer("prompt:1", had)], had), ([set_to(other), answer("prompt:1", "")], other), ([answer("prompt:1", other)], other),
-      ([moved, answer("prompt:1", had + "[fast=true]"), set_to(other), answer("another", other), done], had),
-      ([moved, answer("prompt:1", ""), set_to(other), done], had),
-    ] {
-      let (lines, ran) = c
-      for stops in 0..<lines.length() {
-        let (heard, rest) : (Array[String], Array[String]) = ([], [])
-        for i, line in lines { if i < stops { heard.push(line) } else { rest.push(line) } }
-        let (left, over, _) = follow(begun, heard)
-        let (_, ends, told) = follow(pjson(left.snapshot("r-2")), rest)
-        debug_assert(!over && ends && told == [("chat:k", "t-1", ran)], had + ", " + n.to_string() + ", stopped after " + stops.to_string() + ": " + (if told.length() == 1 { told[0].2 } else { "-" }))
-      }
-    }
+    debug_assert(rmt_ran(had, [rmt_set_to(other), rmt_answer("prompt:1", had)], true) == had, had + ": set to another before it")
+    debug_assert(rmt_ran(had, [rmt_answer("prompt:1", other)], true) == other, had + ": it went over by itself")
+    // (with a command moved to the background the turn goes on after its prompt's answer)
+    debug_assert(rmt_ran(had, [moved, rmt_answer("prompt:1", had + "[fast=true]"), rmt_set_to(other), rmt_answer("another", other), done], true) == had, had + ": set to another after it")
     // (one left by a crash, of which nobody knows what it was on)
-    let (_, ends, told) = follow(base_codec::json_null(), [set_to(other), answer("prompt:1", had)])
+    let (_, ends, told) = rmt_follow(base_codec::json_null(), [rmt_set_to(other), rmt_answer("prompt:1", had)])
     debug_assert(ends && told == [("chat:k", "t-1", had)], had + ": with no snapshot")
+  }
+}
+
+test "a Grok turn whose answer names no model ran the one that its process had named last, else the one that was launched" (w : World) {
+  station_sys::set_world(w)
+  let (moved, done) = (gb_moved("job-1"), gb_done("job-1", false))
+  let limit = "{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"error\":{\"code\":429,\"message\":\"rate limit exceeded\"}}"
+  for k in [("grok-5", "vendor/1"), ("vendor/1", "grok-5")] {
+    let (had, other) = k
+    debug_assert(rmt_ran(had, [rmt_set_to(other), rmt_answer("prompt:1", "")], true) == other, had + ": set to another before it")
+    debug_assert(rmt_ran(had, [moved, rmt_answer("prompt:1", ""), rmt_set_to(other), done], true) == had, had + ": set to another after it")
+    // (its picker names none for a while)
+    debug_assert(rmt_ran(had, [moved, rmt_set_to(" "), rmt_answer("prompt:1", ""), rmt_set_to(other), done], true) == had, had + ": none as it answers")
+    debug_assert(rmt_ran(had, [rmt_set_to(""), limit], false) == had && rmt_ran(had, [rmt_set_to(other), rmt_set_to(""), limit], false) == other, had + ": none as it meets a limit")
+    // (nobody knows what it was on: what it is set to after its answer says nothing of that)
+    debug_assert(rmt_ran("", [moved, rmt_answer("prompt:1", ""), rmt_set_to(other), done], true) == "-", "not known")
+    // (none as it opens either, and then from one turn to the next; its session opened again on it in the last one)
+    let cli = rmt_cli("grok", ["", had, other])
+    let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Grok), args: ["--model", had].to_imm() }
+    let input = warm_input("")
+    let p = AcpProcess::new(cli.io.io(), spec, input, AgyState::unwatched())
+    for turn in [("", had, input.mcp_url), ("", had, input.mcp_url), (other, other, input.mcp_url), (" ", other, input.mcp_url), ("", other, "http://127.0.0.1:2/mcp")] {
+      cli.turns_to[0] = turn.0
+      let ended = acp_exchange(None, p, spec, rdl_prompt_json("hi"), RunnerInput::{ ..input, mcp_url: turn.2 }, input.stop)
+      debug_assert(ended.is_ok() && rmt_told(input) == [("chat:k", "t-1", turn.1)], had + ", with its prompt it names \"" + turn.0 + "\"")
+    }
+    // (a blank one that it names as its session opens says nothing either)
+    p.warm.current_model = had
+    p.opened_on(pjson("{\"models\":{\"currentModelId\":\" \"}}"))
+    debug_assert(p.runs() == had, had + ": a blank one as its session opens")
   }
 }
 

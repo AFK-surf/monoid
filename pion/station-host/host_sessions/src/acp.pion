@@ -170,7 +170,7 @@ fn acp_refusal(run : AcpRun, method : String, error : base_codec::Json) -> Strin
 // process is on by then.
 fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, force_fold~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, grok_setup~ : Option[String] = None, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let result = acp_exchanged(w,p,spec,prompt,input,stop,retry_open,force_fold,skills_dir,stop_grace_ms,grok_setup,fail_kind)
-  let model = optional(p.warm.grok_work.ran).unwrap_or(p.runs())
+  let model = p.warm.grok_work.ran.unwrap_or(p.runs())
   if !p.opening && model != "" { let _ = input.report(Request::RanModel(input.key,input.turn,model)) }
   result
 }
@@ -506,7 +506,7 @@ fn acp_exchanged(w : Option[World], p : AcpProcess, spec : station_drivers::Driv
       let pid = o.prompt_id
       let sid = o.session
       if spec.runtime is Grok && o.stage == 4 {
-        match prop(frame,"id") { Str(id) if method == "" && o.expects(id) => work.ran = grok_ran(frame,p.runs()); _ => () }
+        match prop(frame,"id") { Str(id) if method == "" && o.expects(id) => work.ran = Some(grok_ran(frame,p.runs())); _ => () }
         work.heard(frame,sid,clock_monotonic_us()/1000L)
         stall.background_count = work.moved.length()
         if asked_stop < 0L && work.holds(frame,o.waiting.id,clock_monotonic_us()/1000L) {
@@ -712,6 +712,8 @@ fn acp_exchanged(w : Option[World], p : AcpProcess, spec : station_drivers::Driv
           }
           p.warm.current_effort = input.effort
         }
+        // (one that has named none as it opens is on the one it was launched with)
+        if spec.runtime is Grok && p.runs() == "" { p.warm.grok_last = launch_arg(spec, "--model").unwrap_or("") }
         if spec.runtime is Kiro && run.model != "" { p.warm.current_model = run.model }
         if spec.runtime is Acp {
           if o.loading { take_generic_transcript(kept,p.generic_id,o.session)? }
